@@ -5,21 +5,36 @@ from __future__ import annotations
 import ast
 
 from privata._models import ExportIssue, Module
-from privata._modules import names_from_target
+from privata._modules import all_declaration, names_from_target
 
 _IGNORED_PUBLIC_BINDINGS = {"logger"}
 
 
-def collect_export_issues(modules: dict[str, Module]) -> list[ExportIssue]:
-    """Return mismatches between literal __all__ and public bindings."""
+def collect_export_issues(
+    modules: dict[str, Module], *, require_all: bool = False
+) -> list[ExportIssue]:
+    """Return mismatches in literal __all__, optionally requiring a declaration."""
     issues: list[ExportIssue] = []
 
     for module in modules.values():
         if module.tree is None:
             continue
 
-        all_names, lineno = _literal_all(module.tree)
+        decl = all_declaration(module.tree)
+        all_names, lineno = decl.names, decl.lineno
         if all_names is None:
+            if require_all and (
+                decl.status == "non_literal" or _requires_declaration(module.path.name, module.tree)
+            ):
+                issues.append(
+                    ExportIssue(
+                        module=module.name,
+                        path=module.path,
+                        name="__all__",
+                        kind=f"{decl.status}_all",
+                        lineno=lineno,
+                    ),
+                )
             continue
 
         all_bindings = _all_bindings(module.tree)
@@ -61,25 +76,16 @@ def collect_export_issues(modules: dict[str, Module]) -> list[ExportIssue]:
     return sorted(issues, key=lambda item: (str(item.path), item.lineno, item.kind, item.name))
 
 
-def _literal_all(tree: ast.Module) -> tuple[set[str] | None, int]:
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "__all__":
-                    return _strings_from_node(node.value), node.lineno
-    return None, 0
-
-
-def _strings_from_node(node: ast.expr) -> set[str] | None:
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        names: set[str] = set()
-        for elt in node.elts:
-            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                names.add(elt.value)
-            else:
-                return None
-        return names
-    return None
+def _requires_declaration(filename: str, tree: ast.Module) -> bool:
+    if filename == "__main__.py":
+        return False
+    if filename != "__init__.py":
+        return True
+    body = tree.body[1:] if ast.get_docstring(tree, clean=False) is not None else tree.body
+    return any(
+        not (isinstance(node, ast.ImportFrom) and node.module == "__future__" and node.level == 0)
+        for node in body
+    )
 
 
 def _all_bindings(tree: ast.Module) -> set[str]:
@@ -131,7 +137,7 @@ def _bound_names(node: ast.stmt) -> list[str]:
             if name != "__all__"
         ]
     elif isinstance(node, ast.AnnAssign):
-        names = names_from_target(node.target)
+        names = [name for name in names_from_target(node.target) if name != "__all__"]
     elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
         names = names_from_target(node.name)
     elif isinstance(node, ast.Import):

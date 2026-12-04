@@ -111,6 +111,7 @@ def _collect_privacy_findings(
     project_root: Path,
     *,
     include_methods: bool,
+    require_all: bool = False,
 ) -> _PrivacyFindings:
     """Collect public-symbol and private-module boundary findings.
 
@@ -119,7 +120,7 @@ def _collect_privacy_findings(
     the answer.
     """
     roots = source_roots(project_root)
-    modules, unparsable_modules = collect_modules_with_errors(roots)
+    modules, unparsable_modules = collect_modules_with_errors(roots, require_all=require_all)
     test_roots = [root for root in roots if is_test_source_root(root)]
     test_consumers = collect_test_consumers(test_roots)
     cross_imports = find_cross_imports(modules) | _test_helper_cross_imports(
@@ -154,13 +155,14 @@ def _collect_privacy_findings(
                     modules,
                     test_consumers,
                 ),
+                require_all=require_all,
             )
             if include_methods
             else []
         ),
         private_module_imports=collect_private_module_imports(modules),
         private_symbol_imports=collect_private_symbol_imports(modules),
-        export_issues=collect_export_issues(modules),
+        export_issues=collect_export_issues(modules, require_all=require_all),
         module_collisions=collect_module_collisions(roots),
     )
 
@@ -170,14 +172,20 @@ def find_unparsable_modules(project_root: Path) -> list[UnparsableModule]:
     return _collect_privacy_findings(project_root, include_methods=False).unparsable_modules
 
 
-def find_private_candidates(project_root: Path) -> list[Symbol]:
+def find_private_candidates(project_root: Path, *, require_all: bool = False) -> list[Symbol]:
     """Find symbols that appear module-local and should be private."""
-    return _collect_privacy_findings(project_root, include_methods=False).candidates
+    findings = _collect_privacy_findings(
+        project_root, include_methods=False, require_all=require_all
+    )
+    return findings.candidates
 
 
-def find_method_candidates(project_root: Path) -> list[Method]:
+def find_method_candidates(project_root: Path, *, require_all: bool = False) -> list[Method]:
     """Find public methods that only their own module refers to."""
-    return _collect_privacy_findings(project_root, include_methods=True).method_candidates
+    findings = _collect_privacy_findings(
+        project_root, include_methods=True, require_all=require_all
+    )
+    return findings.method_candidates
 
 
 def find_private_module_imports(project_root: Path) -> list[PrivateModuleImport]:
@@ -190,9 +198,12 @@ def find_private_symbol_imports(project_root: Path) -> list[PrivateSymbolImport]
     return _collect_privacy_findings(project_root, include_methods=False).private_symbol_imports
 
 
-def find_export_issues(project_root: Path) -> list[ExportIssue]:
-    """Find literal __all__ declarations that are stale or incomplete."""
-    return _collect_privacy_findings(project_root, include_methods=False).export_issues
+def find_export_issues(project_root: Path, *, require_all: bool = False) -> list[ExportIssue]:
+    """Find inaccurate literal __all__ declarations and optionally require them."""
+    findings = _collect_privacy_findings(
+        project_root, include_methods=False, require_all=require_all
+    )
+    return findings.export_issues
 
 
 def find_module_collisions(project_root: Path) -> list[ModuleCollision]:
@@ -200,7 +211,9 @@ def find_module_collisions(project_root: Path) -> list[ModuleCollision]:
     return _collect_privacy_findings(project_root, include_methods=False).module_collisions
 
 
-def check_project(project_root: Path, *, include_methods: bool = False) -> int:
+def check_project(
+    project_root: Path, *, include_methods: bool = False, require_all: bool = False
+) -> int:
     """Scan project and report module-local public symbols.
 
     The method check is off by default. Attribute access is dynamic in Python,
@@ -209,7 +222,9 @@ def check_project(project_root: Path, *, include_methods: bool = False) -> int:
     worth it for a given project.
     """
     project_root = project_root.resolve()
-    findings = _collect_privacy_findings(project_root, include_methods=include_methods)
+    findings = _collect_privacy_findings(
+        project_root, include_methods=include_methods, require_all=require_all
+    )
 
     sections: list[tuple[bool, Callable[[], None]]] = [
         (
@@ -364,6 +379,13 @@ def _print_export_issues(export_issues: list[ExportIssue], project_root: Path) -
             print(
                 f"  {rel}:{export_issue.lineno}: "
                 f"__all__ exports private name `{export_issue.name}`",
+            )
+        elif export_issue.kind == "missing_all":
+            print(f"  {rel}:{export_issue.lineno}: module is missing a literal __all__ declaration")
+        elif export_issue.kind == "non_literal_all":
+            print(
+                f"  {rel}:{export_issue.lineno}: "
+                "__all__ must be a literal list, tuple, or set of strings",
             )
         else:
             print(

@@ -104,7 +104,7 @@ Privata skips:
 - classes that another class in the project subclasses, since a subclass may override the method and renaming the base method would strand that override under its old name
 - classes with class keywords such as `metaclass=`
 - classes with decorators other than `@dataclass` and `@final`
-- private classes, classes listed in `__all__`, classes re-exported by a package `__init__.py` or named in another module's `__all__`, and classes exposed through entry points or a Tach interface
+- private classes, classes listed in their own module's `__all__` (subject to [`--require-all`](#export-validation)), classes re-exported by a package `__init__.py` or a facade, and classes exposed through entry points or a Tach interface
 - classes nested inside functions or other classes
 - dunder methods and methods that are already private
 - methods carrying any decorator other than `@property`, `@staticmethod`, `@classmethod`, `@cached_property`, `@cache`, `@lru_cache`, and `@final`
@@ -127,7 +127,7 @@ Every method of `Converter` is left alone, because the dispatch could reach any 
 Dispatch that does not go through those builtins is **not supported**, and Privata will report false positives for it.
 That includes a table of bound methods assembled in another module, a method name forwarded through `**kwargs`, `operator.attrgetter`, and anything reached through `eval` or `globals()`.
 There is no reliable way to see those statically, so Privata does not try.
-Suppress such a method with `__all__`, a Tach interface entry, or `# privata: ignore`.
+Suppress such a method with a Tach interface entry, `# privata: ignore`, or an `__all__` exemption where applicable.
 
 ## Private Module Imports
 
@@ -159,7 +159,7 @@ The following keep a symbol public:
 
 - another module under a production source root imports the symbol, or refers to the method name
 - a package `__init__.py` re-exports the symbol, or a facade module imports it and names it in `__all__`
-- a literal `__all__` includes the symbol
+- the symbol's defining module lists it in a literal `__all__` (subject to [`--require-all`](#export-validation))
 - `pyproject.toml` lists the symbol as a console or GUI script entry point
 - a shell script or Dockerfile launches the symbol as a Uvicorn app
 - `tach.toml` exposes the symbol through a `[[interfaces]]` entry
@@ -172,6 +172,15 @@ When a module declares a literal `__all__`, Privata validates that it is exact.
 Names listed in `__all__` must be bound by the module.
 Public top-level bindings must be listed in `__all__`.
 Use underscore-prefixed imports or helpers for implementation details that should not be exported.
+
+By default, Privata does not report missing or non-literal `__all__` declarations. To require a literal list, tuple, or set of strings, run:
+
+```bash
+privata . --require-all
+```
+
+With `--require-all`, missing declarations are allowed in `__main__.py` and in `__init__.py` files that are empty or contain only a docstring and/or `__future__` imports. An invalid declaration is still reported in these files.
+Listing a local symbol in a regular module's `__all__` no longer exempts it from the unused-symbol check. With `--methods`, listing a local class likewise does not exempt its methods. Package `__init__.py` exports and explicit facade re-exports still count as public API.
 
 ## Suppressing Findings
 

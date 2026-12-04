@@ -848,6 +848,160 @@ __all__ = "EXPORTED"
     assert ("pkg.exports", "EXPORTED") in _symbols(tmp_path)
 
 
+def test_require_all_reports_missing_declarations_even_without_public_symbols(
+    tmp_path: Path,
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(pkg / "__init__.py", "from .module import PUBLIC\n")
+    _write(pkg / "module.py", "PUBLIC = 1\n")
+    _write(pkg / "private_only.py", "def _helper() -> None:\n    pass\n")
+
+    assert find_export_issues(tmp_path) == []
+    assert {
+        (issue.module, issue.path, issue.name, issue.kind, issue.lineno)
+        for issue in find_export_issues(tmp_path, require_all=True)
+    } == {
+        ("pkg", pkg / "__init__.py", "__all__", "missing_all", 1),
+        ("pkg.module", pkg / "module.py", "__all__", "missing_all", 1),
+        ("pkg.private_only", pkg / "private_only.py", "__all__", "missing_all", 1),
+    }
+
+
+@pytest.mark.parametrize(
+    "init_source",
+    [
+        "",
+        '"""A docstring only."""\n',
+        "from __future__ import annotations\n",
+        '"""A docstring and a future import."""\nfrom __future__ import annotations\n',
+    ],
+)
+def test_require_all_skips_missing_declarations_in_empty_inits_and_main(
+    tmp_path: Path,
+    init_source: str,
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(pkg / "__init__.py", init_source)
+    _write(pkg / "__main__.py", 'print("running as a script")\n')
+
+    assert find_export_issues(tmp_path, require_all=True) == []
+
+
+@pytest.mark.parametrize("require_all", [False, True])
+def test_literal_all_accepts_annotated_empty_list(tmp_path: Path, *, require_all: bool) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "private_only.py",
+        "__all__: list[str] = []\n\n_PRIVATE = 1\n",
+    )
+
+    assert find_export_issues(tmp_path, require_all=require_all) == []
+    assert find_private_candidates(tmp_path, require_all=require_all) == []
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        '__all__ = ["EXPORTED", *_NAMES]',
+        '__all__ = "EXPORTED"',
+        "__all__: list[str]",
+        '__all__ += ["EXPORTED"]',
+        '(_other, *__all__) = ["other", "EXPORTED"]',
+        '__all__ = ["EXPORTED"]\n__all__ = ["UNKNOWN"]',
+        '__all__ = ["EXPORTED"]\n__all__.append("UNKNOWN")',
+        '__all__ = ["EXPORTED"]\n__all__[0] = "UNKNOWN"',
+        '__all__ = ["EXPORTED"]\ndel __all__',
+    ],
+)
+def test_require_all_reports_non_literal_declarations(tmp_path: Path, declaration: str) -> None:
+    path = tmp_path / "src" / "pkg" / "exports.py"
+    _write(path, f"EXPORTED = 1\n{declaration}\n")
+
+    assert _export_issues(tmp_path) == set()
+    assert ("pkg.exports", "EXPORTED") in _symbols(tmp_path)
+    (issue,) = find_export_issues(tmp_path, require_all=True)
+    assert (issue.module, issue.path, issue.name, issue.kind, issue.lineno) == (
+        "pkg.exports",
+        path,
+        "__all__",
+        "non_literal_all",
+        2,
+    )
+
+
+def test_require_all_still_validates_literal_exports(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "exports.py",
+        '__all__ = _exports = ["UNKNOWN", "_PRIVATE"]\n'
+        "_PRIVATE = 0\n"
+        "PUBLIC = 1\n"
+        'list().append("unrelated mutation")\n'
+        "__all__.copy()\n",
+    )
+
+    assert {
+        (issue.name, issue.kind) for issue in find_export_issues(tmp_path, require_all=True)
+    } == {("UNKNOWN", "unknown"), ("_PRIVATE", "private"), ("PUBLIC", "missing")}
+
+
+def test_require_all_preserves_privacy_checks_and_public_interfaces(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(
+        pkg / "service.py",
+        '__all__: list[str] = ["Local", "UNUSED"]\n'
+        "UNUSED = 1\n"
+        "class Local:\n    def local_helper(self) -> None:\n        pass\n",
+    )
+    _write(
+        pkg / "__init__.py",
+        '__all__ = ("PackageAPI",)\n'
+        "class PackageAPI:\n    def public_method(self) -> None:\n        pass\n",
+    )
+    _write(
+        pkg / "impl.py",
+        '__all__ = {"Service"}\n'
+        "class Service:\n    def facade_method(self) -> None:\n        pass\n",
+    )
+    _write(pkg / "api.py", 'from .impl import Service\n__all__ = ["Service"]\n')
+
+    assert find_private_candidates(tmp_path) == []
+    assert find_method_candidates(tmp_path) == []
+    assert find_export_issues(tmp_path, require_all=True) == []
+    assert {
+        (symbol.module, symbol.name)
+        for symbol in find_private_candidates(tmp_path, require_all=True)
+    } == {("pkg.service", "Local"), ("pkg.service", "UNUSED")}
+    assert [
+        (method.module, method.class_name, method.name)
+        for method in find_method_candidates(tmp_path, require_all=True)
+    ] == [("pkg.service", "Local", "local_helper")]
+
+    assert cli_main([str(tmp_path), "--require-all", "--methods"]) == 1
+    output = capsys.readouterr().out
+    assert "variable `UNUSED`" in output
+    assert "local_helper:4" in output
+
+
+def test_cli_require_all_reports_missing_and_non_literal_declarations(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(pkg / "module.py", "_PRIVATE = 1\n")
+    _write(pkg / "__main__.py", '"""Entry point."""\n\n__all__ = "INVALID"\n')
+
+    assert cli_main([str(tmp_path)]) == 0
+    assert capsys.readouterr().out == "No module privacy issues found.\n"
+    assert cli_main([str(tmp_path), "--require-all"]) == 1
+    assert capsys.readouterr().out == (
+        "Found 2 __all__ export issues:\n\n"
+        "  src/pkg/__main__.py:3: __all__ must be a literal list, tuple, or set of strings\n"
+        "  src/pkg/module.py:1: module is missing a literal __all__ declaration\n"
+    )
+
+
 def test_unsupported_assignment_targets_are_ignored(tmp_path: Path) -> None:
     """Attribute assignment targets are not top-level public symbol definitions."""
     _write(

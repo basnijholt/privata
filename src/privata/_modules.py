@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from privata._models import (
     Module,
@@ -38,6 +38,28 @@ _CLI_DECORATORS = {"callback", "command"}
 _FRAMEWORK_CONSTRUCTORS = {"APIRouter", "FastAPI", "Typer"}
 _FRAMEWORK_REGISTRATION_CALLS = {"add_api_route", "add_api_websocket_route", "include_router"}
 _ALLOWED_PUBLIC_NAMES = {"logger"}
+_ALL_MUTATORS = {
+    "add",
+    "append",
+    "clear",
+    "difference_update",
+    "discard",
+    "extend",
+    "insert",
+    "intersection_update",
+    "pop",
+    "remove",
+    "reverse",
+    "sort",
+    "symmetric_difference_update",
+    "update",
+}
+
+
+class _AllDeclaration(NamedTuple):
+    status: Literal["missing", "literal", "non_literal"]
+    names: set[str] | None
+    lineno: int
 
 
 def _module_name_from_path(py_file: Path, source_root: Path) -> str | None:
@@ -77,6 +99,8 @@ def collect_modules(source_roots: list[Path]) -> dict[str, Module]:
 
 def collect_modules_with_errors(  # noqa: C901, PLR0912
     source_roots: list[Path],
+    *,
+    require_all: bool = False,
 ) -> tuple[dict[str, Module], list[UnparsableModule]]:
     """Parse every production .py, returning both the modules and the failures.
 
@@ -108,7 +132,9 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                 )
                 continue
 
-            explicit_exports = _extract_all(tree)
+            explicit_exports = all_declaration(tree).names
+            is_package_init = py_file.name == "__init__.py"
+            exempt_exports = explicit_exports if not require_all or is_package_init else None
             framework_related_names = _collect_framework_related_names(tree)
             pydantic_model_names: set[str] = set()
 
@@ -117,7 +143,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                 path=py_file,
                 package_parts=_package_parts(
                     mod_name,
-                    is_package_init=py_file.name == "__init__.py",
+                    is_package_init=is_package_init,
                 ),
                 tree=tree,
                 ignored_lines=_ignored_lines(source),
@@ -131,7 +157,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                     _maybe_add(
                         mod,
                         SymbolCandidate(node.name, "function", node.lineno),
-                        explicit_exports,
+                        exempt_exports,
                         ignored_names=framework_related_names,
                     )
                 elif isinstance(node, ast.ClassDef):
@@ -141,7 +167,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                     _maybe_add(
                         mod,
                         SymbolCandidate(node.name, "class", node.lineno),
-                        explicit_exports,
+                        exempt_exports,
                         ignored_names=framework_related_names,
                     )
                 elif isinstance(node, ast.Assign):
@@ -152,7 +178,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                             _maybe_add(
                                 mod,
                                 SymbolCandidate(name, "variable", node.lineno),
-                                explicit_exports,
+                                exempt_exports,
                                 ignored_names=framework_related_names,
                             )
                 elif isinstance(node, ast.AnnAssign) and node.target:
@@ -162,7 +188,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                         _maybe_add(
                             mod,
                             SymbolCandidate(name, "variable", node.lineno),
-                            explicit_exports,
+                            exempt_exports,
                             ignored_names=framework_related_names,
                         )
                 elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
@@ -170,7 +196,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                         _maybe_add(
                             mod,
                             SymbolCandidate(name, "variable", node.lineno),
-                            explicit_exports,
+                            exempt_exports,
                             ignored_names=framework_related_names,
                         )
 
@@ -228,13 +254,53 @@ def collect_test_consumers(test_source_roots: list[Path]) -> dict[str, Module]:
     return consumers
 
 
-def _extract_all(tree: ast.Module) -> set[str] | None:
+def all_declaration(tree: ast.Module) -> _AllDeclaration:
+    """Classify the module's top-level __all__ declaration."""
+    decl = _AllDeclaration("missing", None, 1)
     for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "__all__":
-                    return _strings_from_node(node.value)
-    return None
+        targets, value = _all_write(node)
+        all_targets = [target for target in targets if _targets_all(target)]
+        if not all_targets:
+            continue
+        if decl.status != "missing":
+            return _AllDeclaration("non_literal", None, decl.lineno)
+        names = (
+            _strings_from_node(value)
+            if value is not None and len(all_targets) == 1 and isinstance(all_targets[0], ast.Name)
+            else None
+        )
+        decl = _AllDeclaration("non_literal" if names is None else "literal", names, node.lineno)
+    return decl
+
+
+def _all_write(node: ast.stmt) -> tuple[list[ast.expr], ast.expr | None]:
+    match node:
+        case ast.Assign(targets=targets, value=value):
+            return targets, value
+        case ast.AnnAssign(target=target, value=value):
+            return [target], value
+        case ast.AugAssign(target=target):
+            return [target], None
+        case ast.Delete(targets=targets):
+            return targets, None
+        case ast.Expr(value=ast.Call(func=ast.Attribute(value=target, attr=method))) if (
+            method in _ALL_MUTATORS
+        ):
+            return [target], None
+        case _:
+            return [], None
+
+
+def _targets_all(target: ast.expr) -> bool:
+    match target:
+        case ast.Name(id=name):
+            return name == "__all__"
+        case ast.Tuple(elts=elts) | ast.List(elts=elts):
+            return any(_targets_all(elt) for elt in elts)
+        case ast.Starred(value=value) | ast.Subscript(value=value) | ast.Attribute(value=value):
+            return _targets_all(value)
+        case _:
+            return False
 
 
 def _dotted_name(node: ast.expr) -> str | None:

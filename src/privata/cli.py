@@ -34,13 +34,23 @@ def _build_parser() -> argparse.ArgumentParser:
             "every caller."
         ),
     )
+    parser.add_argument(
+        "--require-all",
+        action="store_true",
+        help=(
+            "Require a literal __all__ in each module. Missing declarations are allowed in "
+            "__main__.py and empty __init__.py files."
+        ),
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the Privata module privacy checker."""
     args = _build_parser().parse_args(argv)
-    return check_project(args.project_root, include_methods=args.methods)
+    return check_project(
+        args.project_root, include_methods=args.methods, require_all=args.require_all
+    )
 
 
 if __name__ == "__main__":

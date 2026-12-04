@@ -54,6 +54,8 @@ def collect_method_candidates(
     modules: Mapping[str, Module],
     public_interface: set[tuple[str, str]] | None = None,
     test_references: Mapping[str, set[str]] | None = None,
+    *,
+    require_all: bool = False,
 ) -> list[Method]:
     """Return public methods that only their own module refers to.
 
@@ -71,11 +73,17 @@ def collect_method_candidates(
     for module in modules.values():
         if module.tree is None:
             continue
+        exports_exempt = not require_all or module.path.name == "__init__.py"
         for node in module.tree.body:
             if not isinstance(node, ast.ClassDef):
                 continue
             decorator_aliases = _decorator_aliases(module.tree, node.lineno)
-            if not _is_checkable_class(node, module, interface, decorator_aliases, base_names):
+            is_exported = (module.name, node.name) in interface or (
+                exports_exempt and node.name in module.exports
+            )
+            if not _is_checkable_class(
+                node, decorator_aliases, base_names, is_exported=is_exported
+            ):
                 continue
             candidates.extend(
                 _class_method_candidates(
@@ -230,10 +238,10 @@ def _protected_method_nodes(class_node: ast.ClassDef) -> set[int]:  # noqa: C901
 
 def _is_checkable_class(
     node: ast.ClassDef,
-    module: Module,
-    public_interface: set[tuple[str, str]],
     decorator_aliases: Mapping[str, str],
     base_class_names: frozenset[str],
+    *,
+    is_exported: bool,
 ) -> bool:
     """Return whether a class owns its method names outright.
 
@@ -244,12 +252,7 @@ def _is_checkable_class(
     that looks attributes up by a computed name may reach any of its own
     methods without ever spelling them out.
     """
-    if (
-        node.name.startswith("_")
-        or node.name in module.exports
-        or (module.name, node.name) in public_interface
-        or node.name in base_class_names
-    ):
+    if node.name.startswith("_") or is_exported or node.name in base_class_names:
         return False
     if node.keywords or any(
         _resolved_name(base, decorator_aliases) != "builtins.object" for base in node.bases
