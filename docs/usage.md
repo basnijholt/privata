@@ -173,14 +173,15 @@ Names listed in `__all__` must be bound by the module.
 Public top-level bindings must be listed in `__all__`.
 Use underscore-prefixed imports or helpers for implementation details that should not be exported.
 
-By default, Privata does not report missing or non-literal `__all__` declarations. To require a literal `__all__` (such as a list or tuple of strings), run:
+By default, Privata does not report missing or non-literal `__all__` declarations. To require `__all__` as a literal list or tuple of strings, run:
 
 ```bash
 privata . --require-all
 ```
 
 With `--require-all`, assign the literal once at module level rather than setting it conditionally or modifying it later.
-Missing declarations are allowed in `__main__.py` and in `__init__.py` files that are empty or contain only a docstring and/or `__future__` imports. An invalid declaration is still reported in these files.
+Missing declarations are allowed in `__main__.py` and in any module that is empty or contains only a docstring and/or `__future__` imports. An invalid declaration is still reported in these files.
+Generated version files configured in `pyproject.toml` for hatch-vcs, setuptools-scm, or versioningit are exempt from unused-symbol, method, and export checks. Private import rules still apply.
 Listing a local symbol in a regular module's `__all__` no longer exempts it from the unused-symbol check. With `--methods`, listing a local class likewise does not exempt its methods. Package `__init__.py` exports and explicit facade re-exports still count as public API.
 
 ## Suppressing Findings

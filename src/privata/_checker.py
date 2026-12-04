@@ -22,7 +22,7 @@ from privata._modules import (
     collect_modules_with_errors,
     collect_test_consumers,
 )
-from privata._source_roots import is_test_source_root, source_roots
+from privata._source_roots import generated_version_files, is_test_source_root, source_roots
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -121,6 +121,12 @@ def _collect_privacy_findings(
     """
     roots = source_roots(project_root)
     modules, unparsable_modules = collect_modules_with_errors(roots, require_all=require_all)
+    generated_files = generated_version_files(project_root)
+    generated_paths = {
+        module.path
+        for module in modules.values()
+        if generated_files and module.path.resolve() in generated_files
+    }
     test_roots = [root for root in roots if is_test_source_root(root)]
     test_consumers = collect_test_consumers(test_roots)
     cross_imports = find_cross_imports(modules) | _test_helper_cross_imports(
@@ -130,39 +136,39 @@ def _collect_privacy_findings(
     )
     external_entrypoints = collect_external_entrypoints(project_root)
     public_interface_exports = load_tach_interface_exports(project_root)
-    package_reexports = collect_reexports(modules)
-
     candidates = [
         sym
         for mod in modules.values()
+        if mod.path not in generated_paths
         for sym in mod.symbols
         if (sym.module, sym.name) not in cross_imports
         and (sym.module, sym.name) not in external_entrypoints
         and (sym.module, sym.name) not in public_interface_exports
     ]
     candidates.sort(key=lambda s: (str(s.path), s.lineno))
+    methods = (
+        collect_method_candidates(
+            modules,
+            public_interface=(
+                external_entrypoints | public_interface_exports | collect_reexports(modules)
+            ),
+            test_references=_test_helper_method_references(test_roots, modules, test_consumers),
+            require_all=require_all,
+        )
+        if include_methods
+        else []
+    )
     return _PrivacyFindings(
         unparsable_modules=unparsable_modules,
         candidates=candidates,
-        method_candidates=(
-            collect_method_candidates(
-                modules,
-                public_interface=(
-                    external_entrypoints | public_interface_exports | package_reexports
-                ),
-                test_references=_test_helper_method_references(
-                    test_roots,
-                    modules,
-                    test_consumers,
-                ),
-                require_all=require_all,
-            )
-            if include_methods
-            else []
-        ),
+        method_candidates=[method for method in methods if method.path not in generated_paths],
         private_module_imports=collect_private_module_imports(modules),
         private_symbol_imports=collect_private_symbol_imports(modules),
-        export_issues=collect_export_issues(modules, require_all=require_all),
+        export_issues=[
+            issue
+            for issue in collect_export_issues(modules, require_all=require_all)
+            if issue.path not in generated_paths
+        ],
         module_collisions=collect_module_collisions(roots),
     )
 
@@ -385,7 +391,8 @@ def _print_export_issues(export_issues: list[ExportIssue], project_root: Path) -
         elif export_issue.kind == "non_literal_all":
             print(
                 f"  {rel}:{export_issue.lineno}: "
-                "__all__ must be a literal list, tuple, or set of strings",
+                "__all__ must be assigned once, unconditionally, "
+                "as a literal list or tuple of strings",
             )
         else:
             print(

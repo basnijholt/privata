@@ -30,6 +30,13 @@ _IGNORED_SOURCE_DIR_NAMES = {
     "tests",
 }
 
+_GENERATED_VERSION_FILE_KEYS = (
+    ("tool", "hatch", "build", "hooks", "vcs", "version-file"),
+    ("tool", "setuptools_scm", "version_file"),
+    ("tool", "setuptools_scm", "write_to"),
+    ("tool", "versioningit", "write", "file"),
+)
+
 
 _TEST_FILENAME_RE = re.compile(r"(?:test_\w+|\w+_test|test[A-Z]\w*|\w+Test)\.py")
 
@@ -77,6 +84,24 @@ def source_roots(project_root: Path) -> list[Path]:
         return [src]
 
     return [project_root]
+
+
+def generated_version_files(project_root: Path) -> frozenset[Path]:
+    """Resolve generated version paths configured by VCS versioning tools."""
+    pyproject = project_root / "pyproject.toml"
+    if not pyproject.exists():
+        return frozenset()
+    with pyproject.open("rb") as stream:
+        data = tomllib.load(stream)
+
+    files: list[Path] = []
+    for keys in _GENERATED_VERSION_FILE_KEYS:
+        raw: object = data
+        for key in keys:
+            raw = raw.get(key) if isinstance(raw, dict) else None
+        if isinstance(raw, str) and raw:
+            files.append((project_root / raw).resolve())
+    return frozenset(files)
 
 
 def should_skip_source_file(py_file: Path, source_root: Path) -> bool:

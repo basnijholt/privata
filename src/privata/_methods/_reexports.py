@@ -23,6 +23,15 @@ def collect_reexports(modules: Mapping[str, Module]) -> set[tuple[str, str]]:
     and lists it in ``__all__`` publishes that class just as an ``__init__.py``
     would.
     """
+    defined_classes = {
+        name: {
+            node.name
+            for node in module.tree.body
+            if isinstance(node, ast.ClassDef) and not node.name.startswith("_")
+        }
+        for name, module in modules.items()
+        if module.tree is not None
+    }
     reexports: set[tuple[str, str]] = set()
     for module in modules.values():
         if module.tree is None:
@@ -32,15 +41,15 @@ def collect_reexports(modules: Mapping[str, Module]) -> set[tuple[str, str]]:
             continue
         for node in _runtime_module_imports(module.tree.body):
             source = resolve_import_source(module.package_parts, node.level, node.module)
-            if source is None or source not in modules:
+            if source is None or source not in defined_classes:
                 continue
+            defined = defined_classes[source]
             if any(alias.name == "*" for alias in node.names):
                 reexports.update(
-                    (source, symbol.name)
-                    for symbol in modules[source].symbols
-                    if _is_exposed(symbol.name, module, is_package_init=is_package_init)
+                    (source, name)
+                    for name in defined
+                    if _is_exposed(name, module, is_package_init=is_package_init)
                 )
-            defined = {symbol.name for symbol in modules[source].symbols}
             for alias in node.names:
                 local = alias.asname or alias.name
                 if alias.name == "*" or not _is_exposed(

@@ -38,8 +38,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--require-all",
         action="store_true",
         help=(
-            "Require a literal __all__ in each module. Missing declarations are allowed in "
-            "__main__.py and empty __init__.py files."
+            "Require a literal __all__ list or tuple of strings. Missing declarations are allowed "
+            "in __main__.py, empty modules, and modules with only a docstring and/or __future__ "
+            "imports. Generated VCS version files configured in pyproject.toml are exempt."
         ),
     )
     return parser

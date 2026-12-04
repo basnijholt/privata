@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ast
 
+from privata._all import all_declaration
 from privata._models import ExportIssue, Module
-from privata._modules import all_declaration, names_from_target
+from privata._modules import names_from_target
 
 _IGNORED_PUBLIC_BINDINGS = {"logger"}
 
@@ -79,8 +80,6 @@ def collect_export_issues(
 def _requires_declaration(filename: str, tree: ast.Module) -> bool:
     if filename == "__main__.py":
         return False
-    if filename != "__init__.py":
-        return True
     body = tree.body[1:] if ast.get_docstring(tree, clean=False) is not None else tree.body
     return any(
         not (isinstance(node, ast.ImportFrom) and node.module == "__future__" and node.level == 0)
