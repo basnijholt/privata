@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING
 
+from privata._all import all_declaration
 from privata._models import (
     Module,
     ModuleCollision,
@@ -77,6 +78,8 @@ def collect_modules(source_roots: list[Path]) -> dict[str, Module]:
 
 def collect_modules_with_errors(  # noqa: C901, PLR0912
     source_roots: list[Path],
+    *,
+    require_all: bool = False,
 ) -> tuple[dict[str, Module], list[UnparsableModule]]:
     """Parse every production .py, returning both the modules and the failures.
 
@@ -108,7 +111,9 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                 )
                 continue
 
-            explicit_exports = _extract_all(tree)
+            explicit_exports = all_declaration(tree, strict=require_all).names
+            is_package_init = py_file.name == "__init__.py"
+            exempt_exports = explicit_exports if not require_all or is_package_init else None
             framework_related_names = _collect_framework_related_names(tree)
             pydantic_model_names: set[str] = set()
 
@@ -117,7 +122,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                 path=py_file,
                 package_parts=_package_parts(
                     mod_name,
-                    is_package_init=py_file.name == "__init__.py",
+                    is_package_init=is_package_init,
                 ),
                 tree=tree,
                 ignored_lines=_ignored_lines(source),
@@ -131,7 +136,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                     _maybe_add(
                         mod,
                         SymbolCandidate(node.name, "function", node.lineno),
-                        explicit_exports,
+                        exempt_exports,
                         ignored_names=framework_related_names,
                     )
                 elif isinstance(node, ast.ClassDef):
@@ -141,7 +146,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                     _maybe_add(
                         mod,
                         SymbolCandidate(node.name, "class", node.lineno),
-                        explicit_exports,
+                        exempt_exports,
                         ignored_names=framework_related_names,
                     )
                 elif isinstance(node, ast.Assign):
@@ -152,7 +157,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                             _maybe_add(
                                 mod,
                                 SymbolCandidate(name, "variable", node.lineno),
-                                explicit_exports,
+                                exempt_exports,
                                 ignored_names=framework_related_names,
                             )
                 elif isinstance(node, ast.AnnAssign) and node.target:
@@ -162,7 +167,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                         _maybe_add(
                             mod,
                             SymbolCandidate(name, "variable", node.lineno),
-                            explicit_exports,
+                            exempt_exports,
                             ignored_names=framework_related_names,
                         )
                 elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
@@ -170,7 +175,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                         _maybe_add(
                             mod,
                             SymbolCandidate(name, "variable", node.lineno),
-                            explicit_exports,
+                            exempt_exports,
                             ignored_names=framework_related_names,
                         )
 
@@ -226,15 +231,6 @@ def collect_test_consumers(test_source_roots: list[Path]) -> dict[str, Module]:
                 tree=tree,
             )
     return consumers
-
-
-def _extract_all(tree: ast.Module) -> set[str] | None:
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "__all__":
-                    return _strings_from_node(node.value)
-    return None
 
 
 def _dotted_name(node: ast.expr) -> str | None:
@@ -341,18 +337,6 @@ def _is_framework_constructor_call(node: ast.expr) -> bool:
         return False
     short = callee.rsplit(".", 1)[-1]
     return short in _FRAMEWORK_CONSTRUCTORS
-
-
-def _strings_from_node(node: ast.expr) -> set[str] | None:
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        names: set[str] = set()
-        for elt in node.elts:
-            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                names.add(elt.value)
-            else:
-                return None
-        return names
-    return None
 
 
 def names_from_target(node: ast.expr) -> list[str]:

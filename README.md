@@ -68,6 +68,11 @@ privata .
 Privata uses `tach.toml` `source_roots` when present.
 Otherwise it prefers `src/` when that directory exists, and falls back to scanning the project root while ignoring tests, virtualenvs, build output, docs output, and hidden tooling directories.
 
+Pass `--require-all` to require an accurate `__all__` assigned once as a literal list or tuple of strings.
+Missing declarations are allowed in `__main__.py` and in any module that is empty or contains only a docstring and/or `__future__` imports.
+Generated VCS version files configured in `pyproject.toml` are exempt from unused-symbol, method, and export checks.
+With this flag, listing a local name in a regular module's `__all__` does not exempt it from unused-symbol checks or protect its methods when `--methods` is on. Package `__init__.py` exports and facade re-exports still count as public API.
+
 Use Privata as a pre-commit hook in another repository:
 
 ```yaml
@@ -154,14 +159,14 @@ It skips:
 - classes that another class in the project subclasses, since renaming a base method would strand the override under its old name
 - classes that reach attributes by a computed name, such as `getattr(self, "visit_" + kind)`, since such a class may call any of its own methods without ever spelling the name out
 - classes with class keywords such as `metaclass=`, and classes with decorators other than `@dataclass` and `@final`
-- private classes, classes listed in `__all__`, classes re-exported by a package `__init__.py` or named in another module's `__all__`, and classes exposed through entry points or Tach interfaces
+- private classes, classes listed in their own module's `__all__` (subject to `--require-all` above), classes re-exported by a package `__init__.py` or a facade, and classes exposed through entry points or Tach interfaces
 - methods with decorators other than `@property`, `@staticmethod`, `@classmethod`, `@cached_property`, `@cache`, `@lru_cache`, and `@final`, since another decorator may register the method under its current name
 - methods that call the same method through `super()`, since cooperative mixins must preserve that name
 - dunder methods, methods that are already private, and classes nested inside functions or other classes
 
 Detection of computed attribute names is deliberately shallow: it looks for `getattr`, `setattr`, `hasattr`, and `delattr` called with a name Privata cannot read as a literal.
 Dispatch that Privata cannot see at all is **not supported** and will produce false positives. That includes a lookup table of bound methods assembled in another module, a name forwarded through `**kwargs`, `operator.attrgetter`, and anything reached through `eval` or `globals()`.
-If your code dispatches that way, use `__all__`, a Tach interface entry, or `# privata: ignore`.
+If your code dispatches that way, use a Tach interface entry, `# privata: ignore`, or an `__all__` exemption where applicable.
 
 Privata intentionally ignores imports from `tests/`.
 If only tests import a symbol, Privata treats that symbol as private.

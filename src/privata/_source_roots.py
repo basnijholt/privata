@@ -30,6 +30,13 @@ _IGNORED_SOURCE_DIR_NAMES = {
     "tests",
 }
 
+_GENERATED_VERSION_FILE_KEYS = (
+    ("tool", "hatch", "build", "hooks", "vcs", "version-file"),
+    ("tool", "setuptools_scm", "version_file"),
+    ("tool", "setuptools_scm", "write_to"),
+    ("tool", "versioningit", "write", "file"),
+)
+
 
 _TEST_FILENAME_RE = re.compile(r"(?:test_\w+|\w+_test|test[A-Z]\w*|\w+Test)\.py")
 
@@ -77,6 +84,41 @@ def source_roots(project_root: Path) -> list[Path]:
         return [src]
 
     return [project_root]
+
+
+def generated_version_files(project_root: Path) -> frozenset[Path]:
+    """Resolve generated version paths configured by VCS versioning tools."""
+    pyproject = project_root / "pyproject.toml"
+    if not pyproject.exists():
+        return frozenset()
+    with pyproject.open("rb") as stream:
+        data = tomllib.load(stream)
+
+    def lookup(keys: tuple[str, ...]) -> object:
+        raw: object = data
+        for key in keys:
+            raw = raw.get(key) if isinstance(raw, dict) else None
+        return raw
+
+    targets_path = ("tool", "hatch", "build", "targets")
+    targets = lookup(targets_path)
+    key_paths: list[tuple[str, ...]] = list(_GENERATED_VERSION_FILE_KEYS)
+    if isinstance(targets, dict):
+        key_paths.extend(
+            (*targets_path, name, "hooks", "vcs", "version-file")
+            for name, target in targets.items()
+            if isinstance(name, str) and isinstance(target, dict)
+        )
+
+    scm_root = lookup(("tool", "setuptools_scm", "root"))
+    write_to_root = project_root / scm_root if isinstance(scm_root, str) else project_root
+    files: list[Path] = []
+    for keys in key_paths:
+        raw = lookup(keys)
+        if isinstance(raw, str) and raw:
+            base = write_to_root if keys[-1] == "write_to" else project_root
+            files.append((base / raw).resolve())
+    return frozenset(files)
 
 
 def should_skip_source_file(py_file: Path, source_root: Path) -> bool:
