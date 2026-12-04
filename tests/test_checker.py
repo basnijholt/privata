@@ -30,7 +30,7 @@ from privata._methods import (
 )
 from privata._models import Module
 from privata._modules import collect_modules
-from privata._source_roots import source_roots
+from privata._source_roots import generated_version_files, source_roots
 from privata.cli import main as cli_main
 
 
@@ -918,6 +918,49 @@ def test_generated_version_files_are_exempt_but_keep_import_boundaries(
     output = capsys.readouterr().out
     assert "src/consumer.py:1: imports private module `pkg._version`" in output
     assert "src/pkg/_version.py:" not in output
+
+
+def test_generated_version_files_include_hatch_target_hooks(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "pyproject.toml",
+        """\
+[tool.hatch.build.hooks.vcs]
+version-file = "src/pkg/_version.py"
+
+[tool.hatch.build.targets]
+non_table = "src/pkg/_not_generated.py"
+
+[tool.hatch.build.targets.wheel.hooks.vcs]
+version-file = "src/pkg/_wheel_version.py"
+
+[tool.hatch.build.targets.custom.hooks.vcs]
+version-file = "src/pkg/_custom_version.py"
+""",
+    )
+
+    pkg = tmp_path / "src" / "pkg"
+    assert generated_version_files(tmp_path) == {
+        pkg / "_version.py",
+        pkg / "_wheel_version.py",
+        pkg / "_custom_version.py",
+    }
+
+
+def test_generated_version_files_resolve_only_write_to_under_scm_root(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "pyproject.toml",
+        """\
+[tool.setuptools_scm]
+root = "vendored"
+version_file = "src/pkg/_version.py"
+write_to = "src/pkg/_legacy_version.py"
+""",
+    )
+
+    assert generated_version_files(tmp_path) == {
+        tmp_path / "src" / "pkg" / "_version.py",
+        tmp_path / "vendored" / "src" / "pkg" / "_legacy_version.py",
+    }
 
 
 @pytest.mark.parametrize("require_all", [False, True])

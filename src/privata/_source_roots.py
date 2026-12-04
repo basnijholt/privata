@@ -94,13 +94,30 @@ def generated_version_files(project_root: Path) -> frozenset[Path]:
     with pyproject.open("rb") as stream:
         data = tomllib.load(stream)
 
-    files: list[Path] = []
-    for keys in _GENERATED_VERSION_FILE_KEYS:
+    def lookup(keys: tuple[str, ...]) -> object:
         raw: object = data
         for key in keys:
             raw = raw.get(key) if isinstance(raw, dict) else None
+        return raw
+
+    targets_path = ("tool", "hatch", "build", "targets")
+    targets = lookup(targets_path)
+    key_paths: list[tuple[str, ...]] = list(_GENERATED_VERSION_FILE_KEYS)
+    if isinstance(targets, dict):
+        key_paths.extend(
+            (*targets_path, name, "hooks", "vcs", "version-file")
+            for name, target in targets.items()
+            if isinstance(name, str) and isinstance(target, dict)
+        )
+
+    scm_root = lookup(("tool", "setuptools_scm", "root"))
+    write_to_root = project_root / scm_root if isinstance(scm_root, str) else project_root
+    files: list[Path] = []
+    for keys in key_paths:
+        raw = lookup(keys)
         if isinstance(raw, str) and raw:
-            files.append((project_root / raw).resolve())
+            base = write_to_root if keys[-1] == "write_to" else project_root
+            files.append((base / raw).resolve())
     return frozenset(files)
 
 
