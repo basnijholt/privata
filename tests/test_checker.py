@@ -899,33 +899,109 @@ def test_literal_all_accepts_annotated_empty_list(tmp_path: Path, *, require_all
 
 
 @pytest.mark.parametrize(
-    "declaration",
+    ("declaration", "legacy_exported", "lineno"),
     [
-        '__all__ = ["EXPORTED", *_NAMES]',
-        '__all__ = "EXPORTED"',
-        "__all__: list[str]",
-        '__all__ += ["EXPORTED"]',
-        '(_other, *__all__) = ["other", "EXPORTED"]',
-        '__all__ = ["EXPORTED"]\n__all__ = ["UNKNOWN"]',
-        '__all__ = ["EXPORTED"]\n__all__.append("UNKNOWN")',
-        '__all__ = ["EXPORTED"]\n__all__[0] = "UNKNOWN"',
-        '__all__ = ["EXPORTED"]\ndel __all__',
+        ('__all__ = ["EXPORTED", *_NAMES]', False, 2),
+        ('__all__ = "EXPORTED"', False, 2),
+        ("__all__: list[str]", False, 2),
+        ('__all__ += ["EXPORTED"]', False, 2),
+        ('(_other, *__all__) = ["other", "EXPORTED"]', False, 2),
+        ('__all__ = ["EXPORTED"]\n__all__ = ["UNKNOWN"]', True, 3),
+        ('__all__ = ["EXPORTED"]\n__all__.append("UNKNOWN")', True, 3),
+        ('__all__ = ["EXPORTED"]\n__all__[0] = "UNKNOWN"', True, 3),
+        ('__all__ = ["EXPORTED"]\ndel __all__', True, 3),
     ],
 )
-def test_require_all_reports_non_literal_declarations(tmp_path: Path, declaration: str) -> None:
+def test_require_all_reports_non_literal_declarations(
+    tmp_path: Path,
+    declaration: str,
+    *,
+    legacy_exported: bool,
+    lineno: int,
+) -> None:
     path = tmp_path / "src" / "pkg" / "exports.py"
     _write(path, f"EXPORTED = 1\n{declaration}\n")
 
     assert _export_issues(tmp_path) == set()
-    assert ("pkg.exports", "EXPORTED") in _symbols(tmp_path)
+    assert (("pkg.exports", "EXPORTED") not in _symbols(tmp_path)) == legacy_exported
     (issue,) = find_export_issues(tmp_path, require_all=True)
     assert (issue.module, issue.path, issue.name, issue.kind, issue.lineno) == (
         "pkg.exports",
         path,
         "__all__",
         "non_literal_all",
-        2,
+        lineno,
     )
+
+
+def test_legacy_literal_all_still_exempts_symbols_and_facades_after_append(tmp_path: Path) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    declaration = '__all__ = ["Service"]\n__all__.append("extra")\n'
+    _write(pkg / "standalone.py", "class Service:\n    pass\n" + declaration)
+    _write(pkg / "impl.py", "class Service:\n    def helper(self) -> None:\n        pass\n")
+    _write(pkg / "facade.py", "from .impl import Service\n" + declaration)
+
+    assert _symbols(tmp_path) == set()
+    assert _methods(tmp_path) == set()
+    assert _export_issues(tmp_path) == set()
+
+
+@pytest.mark.parametrize(
+    ("source", "lineno"),
+    [
+        ('__all__ = []\nif _condition:\n    __all__.append("missing")\n', 3),
+        ('__all__ = []\nif _condition:\n    __all__ = ["missing"]\n', 3),
+        ("if _condition:\n    __all__ = []\n", 2),
+        ("try:\n    pass\nexcept Exception:\n    __all__ = []\n", 4),
+        pytest.param(
+            "try:\n    pass\nexcept* Exception:\n    __all__ = []\n",
+            4,
+            marks=pytest.mark.skipif(sys.version_info < (3, 11), reason="except* requires 3.11+"),
+        ),
+        (
+            "for _ in ():\n    pass\nelse:\n    with _lock:\n"
+            "        match _value:\n            case _:\n                __all__ = []\n",
+            7,
+        ),
+    ],
+)
+def test_require_all_reports_module_scope_conditional_writes(
+    tmp_path: Path,
+    source: str,
+    lineno: int,
+) -> None:
+    _write(tmp_path / "src" / "pkg" / "exports.py", source)
+
+    assert find_export_issues(tmp_path) == []
+    (issue,) = find_export_issues(tmp_path, require_all=True)
+    assert (issue.kind, issue.lineno) == ("non_literal_all", lineno)
+
+
+def test_require_all_ignores_all_in_local_scopes(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "exports.py",
+        "__all__ = []\n"
+        "if _condition:\n"
+        '    def _function():\n        __all__ = ["local"]\n'
+        '    async def _async_function():\n        __all__ = ["local"]\n'
+        '    class _Class:\n        __all__ = ["local"]\n'
+        '    _lambda = lambda: (__all__ := ["local"])\n',
+    )
+
+    assert find_export_issues(tmp_path, require_all=True) == []
+
+
+@pytest.mark.parametrize("require_all", [False, True])
+def test_bare_all_annotation_before_literal_assignment(
+    tmp_path: Path, *, require_all: bool
+) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "__init__.py",
+        '__all__: list[str]\n__all__ = ["foo"]\nfoo = 1\n',
+    )
+
+    assert find_export_issues(tmp_path, require_all=require_all) == []
+    assert find_private_candidates(tmp_path, require_all=require_all) == []
 
 
 def test_require_all_still_validates_literal_exports(tmp_path: Path) -> None:

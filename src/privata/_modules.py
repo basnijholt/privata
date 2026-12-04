@@ -19,6 +19,7 @@ from privata._source_roots import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 _ROUTE_DECORATORS = {
@@ -132,7 +133,7 @@ def collect_modules_with_errors(  # noqa: C901, PLR0912
                 )
                 continue
 
-            explicit_exports = all_declaration(tree).names
+            explicit_exports = all_declaration(tree, strict=require_all).names
             is_package_init = py_file.name == "__init__.py"
             exempt_exports = explicit_exports if not require_all or is_package_init else None
             framework_related_names = _collect_framework_related_names(tree)
@@ -254,23 +255,63 @@ def collect_test_consumers(test_source_roots: list[Path]) -> dict[str, Module]:
     return consumers
 
 
-def all_declaration(tree: ast.Module) -> _AllDeclaration:
-    """Classify the module's top-level __all__ declaration."""
-    decl = _AllDeclaration("missing", None, 1)
+def all_declaration(tree: ast.Module, *, strict: bool = False) -> _AllDeclaration:
+    """Read the first direct assignment, or require a single unconditional write."""
+    if strict:
+        return _strict_all_declaration(tree)
     for node in tree.body:
+        targets, value = _all_write(node)
+        if value is not None and any(
+            isinstance(target, ast.Name) and target.id == "__all__" for target in targets
+        ):
+            return _declaration_from_value(value, node.lineno)
+    return _AllDeclaration("missing", None, 1)
+
+
+def _strict_all_declaration(tree: ast.Module) -> _AllDeclaration:
+    decl = _AllDeclaration("missing", None, 1)
+    annotation_lineno: int | None = None
+    for node, nested in _module_scope_statements(tree, nested=False):
         targets, value = _all_write(node)
         all_targets = [target for target in targets if _targets_all(target)]
         if not all_targets:
             continue
-        if decl.status != "missing":
-            return _AllDeclaration("non_literal", None, decl.lineno)
-        names = (
-            _strings_from_node(value)
-            if value is not None and len(all_targets) == 1 and isinstance(all_targets[0], ast.Name)
-            else None
-        )
-        decl = _AllDeclaration("non_literal" if names is None else "literal", names, node.lineno)
+        if isinstance(node, ast.AnnAssign) and value is None:
+            annotation_lineno = annotation_lineno or node.lineno
+            continue
+        if (
+            nested
+            or decl.status == "literal"
+            or len(all_targets) != 1
+            or not isinstance(all_targets[0], ast.Name)
+        ):
+            return _AllDeclaration("non_literal", None, node.lineno)
+        decl = _declaration_from_value(value, node.lineno)
+        if decl.status == "non_literal":
+            return decl
+    if decl.status == "missing" and annotation_lineno is not None:
+        return _AllDeclaration("non_literal", None, annotation_lineno)
     return decl
+
+
+def _declaration_from_value(value: ast.expr | None, lineno: int) -> _AllDeclaration:
+    names = _strings_from_node(value)
+    return _AllDeclaration("non_literal" if names is None else "literal", names, lineno)
+
+
+def _module_scope_statements(
+    parent: ast.AST,
+    *,
+    nested: bool,
+) -> Iterator[tuple[ast.stmt, bool]]:
+    """Walk module-scope statement blocks, including try/try* handlers and match cases."""
+    if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return
+    for child in ast.iter_child_nodes(parent):
+        if isinstance(child, ast.stmt):
+            yield child, nested
+        if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+            yield from _module_scope_statements(child, nested=True)
 
 
 def _all_write(node: ast.stmt) -> tuple[list[ast.expr], ast.expr | None]:
@@ -409,7 +450,7 @@ def _is_framework_constructor_call(node: ast.expr) -> bool:
     return short in _FRAMEWORK_CONSTRUCTORS
 
 
-def _strings_from_node(node: ast.expr) -> set[str] | None:
+def _strings_from_node(node: ast.expr | None) -> set[str] | None:
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         names: set[str] = set()
         for elt in node.elts:

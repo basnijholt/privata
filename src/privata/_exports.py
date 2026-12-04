@@ -20,7 +20,7 @@ def collect_export_issues(
         if module.tree is None:
             continue
 
-        decl = all_declaration(module.tree)
+        decl = all_declaration(module.tree, strict=require_all)
         all_names, lineno = decl.names, decl.lineno
         if all_names is None:
             if require_all and (

@@ -68,7 +68,7 @@ privata .
 Privata uses `tach.toml` `source_roots` when present.
 Otherwise it prefers `src/` when that directory exists, and falls back to scanning the project root while ignoring tests, virtualenvs, build output, docs output, and hidden tooling directories.
 
-Pass `--require-all` to require an accurate literal `__all__` (a list, tuple, or set of strings).
+Pass `--require-all` to require an accurate literal `__all__` (such as a list or tuple of strings).
 Missing declarations are allowed in `__main__.py` and in `__init__.py` files that are empty or contain only a docstring and/or `__future__` imports.
 With this flag, listing a local name in a regular module's `__all__` does not exempt it from unused-symbol checks or protect its methods when `--methods` is on. Package `__init__.py` exports and facade re-exports still count as public API.
 
