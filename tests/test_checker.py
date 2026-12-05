@@ -4516,6 +4516,39 @@ def test_typed_dict_underscore_keys_expose_their_types(
     assert _symbols(tmp_path) == set()
 
 
+def test_typed_dict_subclass_underscore_keys_expose_their_types(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+from typing import Generic, TypedDict, TypeVar
+
+class Item: ...
+class Detail: ...
+
+class Base(TypedDict):
+    name: str
+
+class Row(Base):
+    _id: Item
+
+_T = TypeVar("_T")
+
+class _Base(TypedDict, Generic[_T]):
+    value: _T
+
+class _Intermediate(_Base[str]):
+    label: str
+
+class Record(_Intermediate):
+    _detail: Detail
+""",
+    )
+    _write(src / "consumer.py", "from api import Record, Row\n")
+
+    assert _symbols(tmp_path) == set()
+
+
 def test_bare_assignment_follows_its_target_only_in_type_context(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write(

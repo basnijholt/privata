@@ -126,6 +126,17 @@ class _TypeSyntax:
 
     def __init__(self, tree: ast.Module) -> None:
         self._aliases = _typing_aliases(tree)
+        self._typed_dicts: set[ast.ClassDef] = set()
+        typed_dict_names: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                bases = (b.value if isinstance(b, ast.Subscript) else b for b in node.bases)
+                if any(
+                    self._typing_kind(b) == "TypedDict" or dotted_name(b) in typed_dict_names
+                    for b in bases
+                ):
+                    typed_dict_names.add(node.name)
+                    self._typed_dicts.add(node)
 
     def _typing_kind(self, node: ast.expr) -> str:
         head, dot, tail = (dotted_name(node) or "").partition(".")
@@ -182,7 +193,7 @@ class _TypeSyntax:
 
     def _class_names(self, node: ast.ClassDef) -> set[str]:
         names = {name for base in node.bases for name in self.names(base)}
-        typed_dict = any(self._typing_kind(base) == "TypedDict" for base in node.bases)
+        typed_dict = node in self._typed_dicts
         for item in node.body:
             if (
                 isinstance(item, ast.AnnAssign)
