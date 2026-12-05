@@ -22,6 +22,7 @@ from privata._modules import (
     collect_modules_with_errors,
     collect_test_consumers,
 )
+from privata._signatures import collect_signature_reachable
 from privata._source_roots import generated_version_files, is_test_source_root, source_roots
 
 if TYPE_CHECKING:
@@ -136,28 +137,31 @@ def _collect_privacy_findings(
     )
     external_entrypoints = collect_external_entrypoints(project_root)
     public_interface_exports = load_tach_interface_exports(project_root)
+    used_symbols = cross_imports | external_entrypoints | public_interface_exports
+    signature_reachable = collect_signature_reachable(modules, used_symbols=used_symbols)
     candidates = [
         sym
         for mod in modules.values()
         if mod.path not in generated_paths
         for sym in mod.symbols
-        if (sym.module, sym.name) not in cross_imports
-        and (sym.module, sym.name) not in external_entrypoints
-        and (sym.module, sym.name) not in public_interface_exports
+        if (sym.module, sym.name) not in used_symbols
+        and (sym.module, sym.name) not in signature_reachable
     ]
     candidates.sort(key=lambda s: (str(s.path), s.lineno))
-    methods = (
-        collect_method_candidates(
+    methods: list[Method] = []
+    if include_methods:
+        raw_public_interface = (
+            external_entrypoints | public_interface_exports | collect_reexports(modules)
+        )
+        method_public_interface = raw_public_interface | collect_signature_reachable(
+            modules, used_symbols=raw_public_interface, include_module_exempt_roots=False
+        )
+        methods = collect_method_candidates(
             modules,
-            public_interface=(
-                external_entrypoints | public_interface_exports | collect_reexports(modules)
-            ),
+            public_interface=method_public_interface,
             test_references=_test_helper_method_references(test_roots, modules, test_consumers),
             require_all=require_all,
         )
-        if include_methods
-        else []
-    )
     return _PrivacyFindings(
         unparsable_modules=unparsable_modules,
         candidates=candidates,

@@ -134,7 +134,7 @@ No module privacy issues found.
 ## What Privata Checks
 
 - Public top-level functions, classes, variables, and type aliases in production source roots.
-- Whether those symbols are imported by another production module under those roots.
+- Whether those symbols are imported by another production module or exposed, directly or transitively, in a public type signature in their own module.
 - Public methods of plain classes, and whether any other production module refers to them by name.
 - Whether private modules such as `pkg._internal` are imported outside their containing package subtree.
 - Whether private top-level symbols are imported from another production module.
@@ -149,7 +149,7 @@ No module privacy issues found.
 ### Methods
 
 A public method is reported when no other production module mentions its name, either as an attribute access such as `service.helper()` or as a string literal such as `getattr(service, "helper")`.
-Use inside the defining module does not keep a method public, exactly as for top-level symbols.
+Calling a method inside its defining module does not keep it public.
 Matching is intentionally name-based rather than receiver-aware, so an unrelated attribute with the same name in another module conservatively suppresses the report.
 
 Because a method name can be owned by something Privata cannot see, the method check only looks at plain classes.
@@ -160,6 +160,7 @@ It skips:
 - classes that reach attributes by a computed name, such as `getattr(self, "visit_" + kind)`, since such a class may call any of its own methods without ever spelling the name out
 - classes with class keywords such as `metaclass=`, and classes with decorators other than `@dataclass` and `@final`
 - private classes, classes listed in their own module's `__all__` (subject to `--require-all` above), classes re-exported by a package `__init__.py` or a facade, and classes exposed through entry points or Tach interfaces
+- classes exposed in the public type signatures of those re-exported classes, entry points, or Tach interfaces
 - methods with decorators other than `@property`, `@staticmethod`, `@classmethod`, `@cached_property`, `@cache`, `@lru_cache`, and `@final`, since another decorator may register the method under its current name
 - methods that call the same method through `super()`, since cooperative mixins must preserve that name
 - dunder methods, methods that are already private, and classes nested inside functions or other classes

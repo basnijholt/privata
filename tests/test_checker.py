@@ -30,6 +30,7 @@ from privata._methods import (
 )
 from privata._models import Module
 from privata._modules import collect_modules
+from privata._signatures import collect_signature_reachable
 from privata._source_roots import generated_version_files, source_roots
 from privata.cli import main as cli_main
 
@@ -39,8 +40,11 @@ def _write(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def _symbols(project_root: Path) -> set[tuple[str, str]]:
-    return {(symbol.module, symbol.name) for symbol in find_private_candidates(project_root)}
+def _symbols(project_root: Path, *, require_all: bool = False) -> set[tuple[str, str]]:
+    return {
+        (symbol.module, symbol.name)
+        for symbol in find_private_candidates(project_root, require_all=require_all)
+    }
 
 
 def _methods(project_root: Path) -> set[tuple[str, str, str]]:
@@ -3992,13 +3996,14 @@ def test_run() -> None:
     assert _methods(tmp_path) == {("pkg.service", "Service", "run")}
 
 
-def test_method_collection_skips_modules_without_a_tree() -> None:
-    """Modules that failed to parse contribute no methods and no references."""
+def test_ast_collectors_skip_modules_without_a_tree() -> None:
+    """Modules that failed to parse contribute no methods or signature references."""
     module = Module(name="pkg.mod", path=Path("pkg/mod.py"), package_parts=("pkg",))
 
     assert referenced_names_by_module(module, {}) == {}
     assert collect_method_candidates({"pkg.mod": module}) == []
     assert collect_reexports({"pkg.mod": module}) == set()
+    assert collect_signature_reachable({"pkg.mod": module}, used_symbols=set()) == set()
 
 
 def test_cli_reports_method_candidates(
@@ -4187,3 +4192,328 @@ def test_find_method_candidates_ignores_the_cli_default(tmp_path: Path) -> None:
     )
 
     assert _methods(tmp_path) == {("pkg.service", "Service", "helper")}
+
+
+@pytest.mark.parametrize("require_all", [False, True])
+def test_public_function_signatures_include_overloads_but_not_implementation_details(
+    tmp_path: Path, *, require_all: bool
+) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+from typing import overload
+
+class PositionalOnly: ...
+class Positional: ...
+class Variadic: ...
+class KeywordOnly: ...
+class CatchAll: ...
+class FirstResult: ...
+class SecondResult: ...
+class AsyncResult: ...
+class BodyOnly: ...
+class DefaultOnly: ...
+
+def decorate(fn): return fn
+
+@overload
+def publish(item: PositionalOnly, /) -> FirstResult: ...
+@overload
+def publish(item: Positional) -> SecondResult: ...
+@decorate
+def publish(item=DefaultOnly, *args: Variadic, option: KeywordOnly, **kwargs: CatchAll):
+    return BodyOnly()
+
+async def fetch() -> AsyncResult: ...
+""",
+    )
+    _write(src / "consumer.py", "from api import fetch, publish\n")
+
+    assert _symbols(tmp_path, require_all=require_all) == {
+        ("api", "BodyOnly"),
+        ("api", "DefaultOnly"),
+        ("api", "decorate"),
+    }
+
+
+def test_public_class_signatures_follow_bases_fields_methods_and_cycles(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+from dataclasses import dataclass
+from typing import NamedTuple, TypedDict
+
+class Base: ...
+class InitArg: ...
+class ContextResult: ...
+class MethodResult: ...
+class FieldValue: ...
+class PrivateAttribute: ...
+class PrivateMethod: ...
+class MethodBody: ...
+
+class Node:
+    children: list["Node"]
+    parent: "Record"
+
+class Row(NamedTuple):
+    node: Node
+
+class Fields(TypedDict):
+    row: Row
+
+@dataclass
+class Record(Base):
+    fields: Fields = FieldValue()
+    _cache: PrivateAttribute
+
+    def __init__(self, arg: InitArg): ...
+    def __enter__(self) -> ContextResult: ...
+    async def read(self) -> MethodResult:
+        return MethodBody()
+    def _helper(self) -> PrivateMethod: ...
+
+class UnusedA:
+    item: "UnusedB"
+
+class UnusedB:
+    item: UnusedA
+
+def open_record() -> Record: ...
+""",
+    )
+    _write(src / "consumer.py", "from api import open_record\n")
+
+    unused = {"FieldValue", "PrivateAttribute", "PrivateMethod", "MethodBody", "UnusedA", "UnusedB"}
+    assert _symbols(tmp_path) == {("api", name) for name in unused}
+
+
+@pytest.mark.parametrize("require_all", [False, True])
+def test_framework_exempt_types_and_callbacks_are_signature_roots(
+    tmp_path: Path, *, require_all: bool
+) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+router = APIRouter()
+
+class ModelField: ...
+class Config(BaseModel):
+    mode: ModelField
+
+class CallbackField: ...
+class Response:
+    result: CallbackField
+
+@router.get("/items")
+def read_items() -> Response: ...
+""",
+    )
+    _write(src / "consumer.py", "from api import Config\n")
+
+    assert _symbols(tmp_path, require_all=require_all) == set()
+
+
+@pytest.mark.parametrize("module_path", ["api.py", "api/__init__.py"])
+def test_literal_all_starts_signature_reachability_only_when_it_exempts_the_root(
+    tmp_path: Path, module_path: str
+) -> None:
+    _write(
+        tmp_path / "src" / module_path,
+        """\
+__all__ = ["read"]
+class Item: ...
+def read() -> Item: ...
+""",
+    )
+
+    assert _symbols(tmp_path) == set()
+    assert _symbols(tmp_path, require_all=True) == (
+        {("api", "Item"), ("api", "read")} if module_path == "api.py" else set()
+    )
+
+
+def test_annotations_only_follow_type_expressions(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+import typing
+from enum import Enum
+
+import outside
+import typing_extensions
+
+class Direct: ...
+class Nested: ...
+class Color(Enum):
+    RED = 1
+class Text: ...
+class Item: ...
+class Meta: ...
+class Other: ...
+class LogConfig: ...
+class _Private:
+    hidden: LogConfig
+
+logger: LogConfig
+
+def read() -> tuple[
+    "Direct", "list[Nested]", "!", "\\ud800", typing.Literal["Text", Color.RED],
+    typing_extensions.Annotated[Item, Meta], outside.Other, _Private,
+]: ...
+""",
+    )
+    _write(src / "consumer.py", "from api import read\n")
+
+    assert _symbols(tmp_path) == {("api", name) for name in ("Text", "Meta", "Other", "LogConfig")}
+
+
+@pytest.mark.parametrize(
+    ("definition", "unused"),
+    [
+        ("Public: dict[str, Item] = make(Extra)", {"Extra", "make"}),
+        ("Public: typing.TypeAlias = Item | Extra", {"make"}),
+        ("Public: typing.Annotated[typing_extensions.TypeAlias, make] = Item | Extra", {"make"}),
+        ("Public = _Other = Item | Extra", {"make"}),
+        ("Public = Callable[[Item], Extra]", {"make"}),
+        ('Public = typing.TypeVar("make", Item, Extra)', {"make"}),
+        ('Public = typing.TypeVar("make", bound=Item, default=Extra)', {"make"}),
+        ('Public = ParamSpec("make", default=[Item, Extra])', {"make"}),
+        ('Public = TypeVarTuple("make", default=tuple[Item, Extra])', {"make"}),
+        ('Public = NewType("make", Item)', {"Extra", "make"}),
+        ('Public = NewType("make", tp=Item)', {"Extra", "make"}),
+        (
+            'Public = TypedDict("make", {"value": "Item"}, total=Extra, closed=make)',
+            {"Extra", "make"},
+        ),
+        ('Public = NamedTuple("make", [("item", Item), ("extra", Extra)])', {"make"}),
+        ('Public = TypedDict("make", value=Item, total=Extra, closed=make)', {"Extra", "make"}),
+        ('Public = ForwardRef("Item | Extra")', {"make"}),
+        ('Public = typing.ForwardRef(arg="Item | Extra")', {"make"}),
+        ("Public = cache[make(Extra)]", {"Item", "Extra", "make"}),
+        ("Public = make(Item)", {"Item", "Extra", "make"}),
+        ("Public = [Item, Extra]", {"Item", "Extra", "make"}),
+    ],
+)
+def test_public_assignments_only_expose_types(
+    tmp_path: Path, definition: str, unused: set[str]
+) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        f"class Item: ...\nclass Extra: ...\ndef make(*args): ...\n{definition}\n",
+    )
+    _write(src / "consumer.py", "from api import Public\n")
+
+    assert _symbols(tmp_path) == {("api", name) for name in unused}
+
+
+def test_bare_assignment_follows_its_target_only_in_type_context(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+def fetch() -> "AnotherAlias": ...
+
+class Item: ...
+Alias = Item
+AnotherAlias = Alias
+
+LOCAL = 0
+PUB = LOCAL
+""",
+    )
+    _write(src / "consumer.py", "from api import Alias, PUB, fetch\n")
+
+    assert _symbols(tmp_path) == {("api", "LOCAL")}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 requires Python 3.12+")
+def test_pep695_bounds_and_aliases_use_lexically_scoped_type_parameters(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+class T: ...
+class C: ...
+class M: ...
+class A: ...
+
+class FunctionBound: ...
+class ClassBound: ...
+class MethodBound: ...
+class AliasBound: ...
+class Item: ...
+
+class Result[C: ClassBound]:
+    value: C
+    def method[M: MethodBound](self, item: M) -> tuple[C, M]: ...
+
+type Alias[A: AliasBound] = A | Item
+
+def read[T: FunctionBound](item: T) -> Result[Alias[T]]: ...
+""",
+    )
+    _write(src / "consumer.py", "from api import read\n")
+
+    assert _symbols(tmp_path, require_all=True) == {("api", name) for name in ("T", "C", "M", "A")}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="PEP 696 requires Python 3.13+")
+def test_public_signatures_include_type_parameter_defaults(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(src / "api.py", "class Default: ...\ndef read[T = Default]() -> T: ...\n")
+    _write(src / "consumer.py", "from api import read\n")
+
+    assert _symbols(tmp_path) == set()
+
+
+@pytest.mark.parametrize("require_all", [False, True])
+def test_methods_follow_explicit_interfaces_but_not_ordinary_cross_imports(
+    tmp_path: Path, *, require_all: bool
+) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "pkg" / "api.py",
+        """\
+from pydantic import BaseModel
+
+class TachResult:
+    def run(self): ...
+
+class ReexportResult:
+    def resolve(self): ...
+
+class InternalResult:
+    def process(self): ...
+
+class ExemptResult:
+    def read(self): ...
+
+class Facade:
+    item: ReexportResult
+
+def create() -> TachResult: ...
+def create_internal() -> InternalResult: ...
+
+class Config(BaseModel):
+    item: ExemptResult
+""",
+    )
+    _write(src / "pkg" / "__init__.py", 'from .api import Facade\n__all__ = ["Facade"]\n')
+    _write(src / "consumer.py", "from pkg.api import create_internal\n")
+    _write(
+        tmp_path / "tach.toml",
+        'source_roots = ["src"]\n[[interfaces]]\nexpose = ["create"]\nfrom = ["pkg.api"]\n',
+    )
+
+    assert _symbols(tmp_path, require_all=require_all) == set()
+    methods = find_method_candidates(tmp_path, require_all=require_all)
+    assert {method.name for method in methods} == {"process", "read"}
