@@ -6,6 +6,8 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from privata._modules import is_dotted_identifier
+
 if sys.version_info >= (3, 11):  # pragma: no cover
     import tomllib
 else:  # pragma: no cover
@@ -43,7 +45,7 @@ def load_config(project_root: Path) -> PrivataConfig:
         raise ValueError(msg)  # noqa: TRY004 - the CLI treats invalid config as ValueError.
     allow: dict[str, frozenset[str] | Literal["*"]] = {}
     for module, value in raw.items():
-        if not all(part.isidentifier() for part in module.split(".")):
+        if not is_dotted_identifier(module):
             msg = f"[tool.privata.allow-reexports] invalid module name: {module!r}"
             raise ValueError(msg)
         if value == "*":

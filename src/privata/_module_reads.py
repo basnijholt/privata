@@ -1,215 +1,127 @@
-"""Attribute reads whose receiver resolves to an imported project module."""
+"""Lexical attribute reads on imported modules."""
 
 from __future__ import annotations
 
 import ast
+from collections import defaultdict
+from functools import cache
 from typing import TYPE_CHECKING
 
-from privata._bindings import bound_name, import_bindings, module_scope
+from privata._bindings import bound_name, import_bindings
 from privata._modules import dotted_name
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
+
+    _Arms = frozenset[int]
+    _Aliases = dict[str, str]
+    _Bindings = dict[str, list[tuple[_Arms, str | None]]]
+    _ScopeNode = tuple[ast.AST, _Arms, Iterable[ast.AST], set[str]]
+
+
+def _scope_parts(node: ast.AST) -> tuple[Iterable[ast.AST], Iterable[ast.AST], set[str]]:
+    """Separate enclosing-scope syntax, child body, and child parameters."""
+    match node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+            header = (n for n in ast.iter_child_nodes(node) if not isinstance(n, ast.stmt))
+            args = _parameters(node.args) if not isinstance(node, ast.ClassDef) else set()
+            return header, node.body, args
+        case ast.Lambda(args=args, body=body):
+            return (args,), (body,), _parameters(args)
+        case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+            first, *rest = node.generators
+            result = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
+            return (first.iter,), (first.target, *first.ifs, *rest, *result), set()
+        case ast.AnnAssign(target=ast.Name(), value=None, annotation=annotation):
+            return (annotation,), (), set()
+        case _:
+            return ast.iter_child_nodes(node), (), set()
+
+
+def _parameters(args: ast.arguments) -> set[str]:
+    return {arg.arg for arg in ast.iter_child_nodes(args) if isinstance(arg, ast.arg)}
+
+
+def _scope_nodes(body: Iterable[ast.AST], arms: _Arms = frozenset()) -> Iterator[_ScopeNode]:
+    for node in body:
+        outer, inner, params = _scope_parts(node)
+        yield node, arms, inner, params
+        if isinstance(node, ast.If):
+            # Opposite signs identify mutually exclusive arms of the same If.
+            yield from _scope_nodes((node.test,), arms)
+            yield from _scope_nodes(node.body, arms | {id(node)})
+            yield from _scope_nodes(node.orelse, arms | {-id(node)})
+        else:
+            yield from _scope_nodes(outer, arms)
+
+
+def _bindings(
+    nodes: list[_ScopeNode], package: tuple[str, ...], known: set[str], *, lexical_locals: bool
+) -> _Bindings:
+    bindings: _Bindings = defaultdict(list)
+    for node, arms, _, _ in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for _, local, path in import_bindings(node, package):
+                bindings[local].append((arms, path if path is not None and path in known else None))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
+            bindings[node.id].append((arms, None))
+        elif lexical_locals and isinstance(node, ast.AnnAssign) and node.value is None:
+            if isinstance(node.target, ast.Name):
+                bindings[node.target.id].append((arms, None))
+        elif name := bound_name(node):
+            bindings[name].append((arms, None))
+    return bindings
+
+
+def _visible(base: _Aliases, bindings: _Bindings, arms: _Arms, params: set[str]) -> _Aliases:
+    opposite = {-arm for arm in arms}
+    # A read ignores binding facts from an impossible sibling arm. Outside a
+    # conditional, conflicting facts hide the name rather than guessing a path.
+    overrides = {
+        name: next(iter(paths)) if len(paths) == 1 else None
+        for name, options in bindings.items()
+        if (paths := {path for branch, path in options if branch.isdisjoint(opposite)})
+    }
+    return {name: path for name, path in (base | overrides).items() if path and name not in params}
 
 
 def module_attribute_reads(
     tree: ast.Module, package: tuple[str, ...], known: set[str]
-) -> list[tuple[ast.Attribute, str]]:
-    """Resolve module receivers in their lexical scopes, not across a flat import map."""
-    visitor = _ModuleReads(package, known)
-    visitor.visit(tree)
-    # Function bodies can see enclosing imports made after the function was defined.
-    for node, closure in visitor.deferred:
-        body = [node.body] if isinstance(node, ast.Lambda) else node.body
-        visitor.visit_scope(body, closure, args=node.args)
-    return visitor.reads
+) -> Iterator[tuple[ast.Attribute, str]]:
+    """Resolve only unambiguous module imports, without mutating parent or sibling scopes."""
 
-
-class _ModuleReads(ast.NodeVisitor):
-    def __init__(self, package: tuple[str, ...], known: set[str]) -> None:
-        self._package = package
-        self._known = known
-        self._globals: dict[str, str | None] = {}
-        self._current = self._closure = self._globals
-        self.deferred: list[
-            tuple[ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, dict[str, str | None]]
-        ] = []
-        self.reads: list[tuple[ast.Attribute, str]] = []
-
-    def visit_scope(
-        self,
+    def scan(
         body: Iterable[ast.AST],
-        closure: dict[str, str | None],
-        *,
-        args: ast.arguments | None = None,
-        class_body: bool = False,
-        comp_targets: Iterable[ast.expr] = (),
-    ) -> None:
-        previous = self._current, self._closure
-        self._current = closure.copy()
-        self._closure = closure if class_body else self._current
-        if class_body or args is not None:
-            local, globals_ = _scope_names(body)
-            if class_body:
-                # Until assigned, class-local names fall back to globals, not closure cells.
-                globals_ |= local
-            else:
-                self._current.update(dict.fromkeys(local))
-            self._current.update((name, self._globals.get(name)) for name in globals_)
-        if args is not None:
-            params = (node.arg for node in ast.iter_child_nodes(args) if isinstance(node, ast.arg))
-            self._current.update(dict.fromkeys(params))
-        self._current.update(
-            dict.fromkeys(
-                name
-                for target in comp_targets
-                for node in ast.walk(target)
-                if (name := bound_name(node))
-            )
-        )
-        for node in body:
-            self.visit(node)
-        self._current, self._closure = previous
+        owner: ast.AST,
+        params: set[str],
+        enclosing: _Aliases,
+        module_aliases: _Aliases,
+    ) -> Iterator[tuple[ast.Attribute, str]]:
+        nodes = list(_scope_nodes(body))
+        lexical_locals = not isinstance(owner, (ast.Module, ast.ClassDef))
+        bindings = _bindings(nodes, package, known, lexical_locals=lexical_locals)
+        globals_ = {
+            name for node, *_ in nodes if isinstance(node, ast.Global) for name in node.names
+        }
+        nonlocals = {
+            name for node, *_ in nodes if isinstance(node, ast.Nonlocal) for name in node.names
+        }
+        hidden = globals_ | (bindings.keys() - nonlocals if lexical_locals else set())
+        base = {name: path for name, path in enclosing.items() if name not in hidden}
+        base |= {name: module_aliases[name] for name in globals_ & module_aliases.keys()}
 
-    def _resolve(self, node: ast.expr) -> str | None:
-        path = dotted_name(node)
-        if path is None:
-            return None
-        head, dot, tail = path.partition(".")
-        root = self._current.get(head)
-        return root + dot + tail if root is not None else None
+        @cache
+        def visible(arms: _Arms) -> _Aliases:
+            return _visible(base, bindings, arms, params)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (
-            isinstance(node.ctx, ast.Load)
-            and (source := self._resolve(node.value)) is not None
-            and source in self._known
-        ):
-            self.reads.append((node, source))
-        self.generic_visit(node)
+        for node, arms, child, child_params in nodes:
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                root, dot, suffix = (dotted_name(node.value) or "").partition(".")
+                if (alias := visible(arms).get(root)) and (target := alias + dot + suffix) in known:
+                    yield node, target
+            if child:
+                closure = enclosing if isinstance(owner, ast.ClassDef) else visible(arms)
+                root_aliases = visible(arms) if isinstance(owner, ast.Module) else module_aliases
+                yield from scan(child, node, child_params, closure, root_aliases)
 
-    def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None:
-        self._current.update(
-            (local, path) for _, local, path in import_bindings(node, self._package)
-        )
-
-    visit_ImportFrom = visit_Import  # noqa: N815
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, ast.Store):
-            self._current[node.id] = None
-        elif isinstance(node.ctx, ast.Del):
-            self._delete(node.id)
-
-    def _delete(self, name: str) -> None:
-        class_body = self._closure is not self._current
-        self._current[name] = self._globals.get(name) if class_body else None
-
-    def _assign(self, targets: Iterable[ast.expr], value: ast.expr) -> None:
-        self.visit(value)
-        path = self._resolve(value)
-        for target in targets:
-            self.visit(target)
-            if isinstance(target, ast.Name):
-                self._current[target.id] = path
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self._assign(node.targets, node.value)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value is not None:
-            self._assign((node.target,), node.value)
-        elif not isinstance(node.target, ast.Name):
-            self.visit(node.target)
-        self.visit(node.annotation)
-
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        self.visit(node.value)
-        self.visit(node.target)
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self._assign((node.target,), node.value)
-
-    def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
-        for child in (node.iter, node.target, *node.body, *node.orelse):
-            self.visit(child)
-
-    visit_AsyncFor = visit_For  # noqa: N815
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.type is not None:
-            self.visit(node.type)
-        if node.name is not None:
-            self._current[node.name] = None
-        for child in node.body:
-            self.visit(child)
-        if node.name is not None:
-            self._delete(node.name)
-
-    def visit_MatchAs(self, node: ast.MatchAs | ast.MatchStar | ast.MatchMapping) -> None:
-        self.generic_visit(node)
-        if name := bound_name(node):
-            self._current[name] = None
-
-    visit_MatchStar = visit_MatchMapping = visit_MatchAs  # noqa: N815
-
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> None:
-        if isinstance(node, ast.Lambda):
-            self.visit(node.args)
-        else:
-            self._visit_header(node)
-            self._current[node.name] = None
-        self.deferred.append((node, self._closure))
-
-    visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef  # noqa: N815
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._visit_header(node)
-        self.visit_scope(node.body, self._closure, class_body=True)
-        self._current[node.name] = None
-
-    def _visit_header(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        for field, value in ast.iter_fields(node):
-            if field != "body":
-                for child in value if isinstance(value, list) else [value]:
-                    if isinstance(child, ast.AST):
-                        self.visit(child)
-
-    def visit_ListComp(
-        self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
-    ) -> None:
-        first, *rest = node.generators
-        self.visit(first.iter)
-        expressions = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
-        self.visit_scope(
-            (first.target, *first.ifs, *rest, *expressions),
-            self._closure,
-            comp_targets=(gen.target for gen in node.generators),
-        )
-
-    def visit_comprehension(self, node: ast.comprehension) -> None:
-        for child in (node.iter, node.target, *node.ifs):
-            self.visit(child)
-
-    visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp  # noqa: N815
-
-
-def _scope_names(body: Iterable[ast.AST]) -> tuple[set[str], set[str]]:
-    local: set[str] = set()
-    globals_: set[str] = set()
-    nonlocals: set[str] = set()
-    for item in body:
-        for node in module_scope(item):
-            if name := bound_name(node):
-                local.add(name)
-            elif isinstance(node, ast.Global):
-                globals_.update(node.names)
-            elif isinstance(node, ast.Nonlocal):
-                nonlocals.update(node.names)
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                local.update(name for _, name, _ in import_bindings(node, ()) if name != "*")
-            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
-                local.add(node.id)
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                local.add(node.target.id)
-    return local - globals_ - nonlocals, globals_
+    yield from scan(tree.body, tree, set(), {}, {})

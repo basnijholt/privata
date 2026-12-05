@@ -124,7 +124,6 @@ _values = [comprehension_local for comprehension_local in things]
         ("bindings", "annotations"),
         ("bindings", "comprehension_local"),
         ("bindings", "nested"),
-        ("literal_hook", "NotListed"),
     ]
 
 
@@ -132,3 +131,62 @@ _values = [comprehension_local for comprehension_local in things]
 def test_malformed_tach_shapes_are_skipped(tmp_path: Path, setting: str) -> None:
     _write(tmp_path, {"tach.toml": setting})
     assert find_tach_interface_issues(tmp_path) == []
+
+
+def test_tach_checks_unicode_module_and_symbol_names(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "tach.toml": """\
+[[interfaces]]
+from = ["組織", "不存在"]
+expose = ["履歴.状態", "履歴.消失", "履歴.状.*"]
+""",
+            "src/組織/履歴.py": "状態 = 1\n",
+        },
+    )
+    path = tmp_path / "tach.toml"
+    assert find_tach_interface_issues(tmp_path) == [
+        TachInterfaceIssue("不存在", "", path, "missing_module"),
+        TachInterfaceIssue("組織.履歴", "消失", path, "missing_symbol"),
+    ]
+    assert find_private_candidates(tmp_path) == []
+
+
+def test_tach_type_only_imports_are_not_runtime_exports(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "tach.toml": '[[interfaces]]\nfrom = ["api"]\nexpose = ["Static", "Runtime"]\n',
+            "api.py": """\
+import typing
+if not typing.TYPE_CHECKING:
+    from dependency import Runtime
+else:
+    from dependency import Static
+""",
+        },
+    )
+    assert find_tach_interface_issues(tmp_path) == [
+        TachInterfaceIssue("api", "Static", tmp_path / "tach.toml", "missing_symbol")
+    ]
+
+
+def test_tach_recognizes_namespaces_with_only_unparsable_children(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "tach.toml": """\
+[[interfaces]]
+from = ["ns.inner"]
+expose = ["broken", "broken.fn", "uncertain", "deleted.fn"]
+[[interfaces]]
+from = ["ns"]
+expose = ["inner", "inner.uncertain"]
+""",
+            "src/ns/inner/broken.py": "def invalid(:\n",
+        },
+    )
+    assert find_tach_interface_issues(tmp_path) == [
+        TachInterfaceIssue("ns.inner.deleted", "", tmp_path / "tach.toml", "missing_module"),
+    ]

@@ -40,6 +40,7 @@ class _ModuleInterface(NamedTuple):
     imported: set[str]
     sources: dict[str, tuple[str, str]]
     dynamic: bool
+    literal_all: frozenset[str] | None
     all_reexports: set[str]
     all_lineno: int
     self_reexports: set[tuple[str, int]]
@@ -56,7 +57,7 @@ def _interface(
         defined.update(names - imported)
     explicit = {
         (alias.name, alias.lineno)
-        for node in module_scope(tree)
+        for node in module_scope(tree, runtime_only=True)
         if isinstance(node, (ast.Import, ast.ImportFrom))
         for alias, _, _ in import_bindings(node, module.package_parts)
         if alias.name == alias.asname and alias.lineno not in module.ignored_lines
@@ -65,7 +66,8 @@ def _interface(
         defined,
         imported,
         sources,
-        getattr_hook and decl.names is None,
+        getattr_hook,
+        None if decl.names is None else frozenset(decl.names),
         (names if "*" in imported else names & imported) - defined,
         decl.lineno,
         explicit,
@@ -123,17 +125,21 @@ def collect_reexport_findings(  # noqa: PLR0913
 
 
 def _symbol_reads(
-    consumer: Module, tree: ast.Module, known: set[str]
+    consumer: Module,
+    tree: ast.Module,
+    known: set[str],
+    interfaces: dict[str, _ModuleInterface],
 ) -> Iterator[tuple[str, str, int]]:
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.ImportFrom)
-            and (source := resolve_import_source(consumer.package_parts, node.level, node.module))
-            is not None
-        ):
-            yield from (
-                (source, alias.name, alias.lineno) for alias in node.names if alias.name != "*"
-            )
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        source = resolve_import_source(consumer.package_parts, node.level, node.module)
+        if source is None or source not in interfaces:
+            continue
+        literal = interfaces[source].literal_all or ()
+        for alias in node.names:
+            names = literal if alias.name == "*" else (alias.name,)
+            yield from ((source, name, alias.lineno) for name in names)
     for attribute, source in module_attribute_reads(tree, consumer.package_parts, known):
         yield source, attribute.attr, attribute.lineno
 
@@ -147,7 +153,7 @@ def _collect_indirect_symbol_imports(
     findings: list[IndirectSymbolImport] = []
     for consumer_name, tree in trees.items():
         consumer = modules[consumer_name]
-        for target, name, lineno in set(_symbol_reads(consumer, tree, known)):
+        for target, name, lineno in set(_symbol_reads(consumer, tree, known, interfaces)):
             if target not in interfaces or lineno in consumer.ignored_lines:
                 continue
             interface = interfaces[target]

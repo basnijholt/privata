@@ -196,6 +196,7 @@ The flag reports both sides of a facade:
 - A production module imports a symbol indirectly (`from pkg.facade import Service`) or reads it from an imported module (`facade.Service`). When Privata can trace the definition, it suggests the defining module. Test files are not checked for indirect imports.
 
 A plain import is not a re-export by itself. Simple aliases of imports still count if exported through `__all__`.
+Privata checks star imports against the source module's literal `__all__` when available. Imports made only under `TYPE_CHECKING` do not count as runtime exports, but are still checked in production consumers.
 A real submodule is not an indirect symbol import; neither is a name a module defines itself, such as a lazy export in a literal `__all__` supplied by a module-level `__getattr__`.
 
 To preserve an intentional public facade, put the allowed names in `pyproject.toml`:

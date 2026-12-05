@@ -6,7 +6,7 @@ import ast
 from typing import TYPE_CHECKING, NamedTuple
 
 from privata._imports import resolve_import_source
-from privata._modules import dotted_name
+from privata._modules import defined_names, dotted_name, type_checking_guard
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -26,16 +26,20 @@ def module_prefixes(modules: Iterable[str]) -> set[str]:
     return {name[:i] for name in modules for i, char in enumerate(name) if char == "."}
 
 
-def module_scope(node: ast.AST) -> Iterator[ast.AST]:
+def module_scope(node: ast.AST, *, runtime_only: bool = False) -> Iterator[ast.AST]:
     """Walk bindings in this scope without entering a nested scope's body."""
     yield node
     if isinstance(node, (*_DEFINITIONS, ast.Lambda, *_COMPREHENSIONS)):
         return
+    children = ast.iter_child_nodes(node)
     if isinstance(node, ast.AnnAssign) and node.value is None:
-        yield from module_scope(node.annotation)
-        return
-    for child in ast.iter_child_nodes(node):
-        yield from module_scope(child)
+        children = iter((node.annotation,))
+    elif runtime_only and isinstance(node, ast.If):
+        guard = type_checking_guard(node.test)
+        if guard is not None:
+            children = iter(node.orelse if guard else node.body)
+    for child in children:
+        yield from module_scope(child, runtime_only=runtime_only)
 
 
 def bound_name(node: ast.AST) -> str | None:
@@ -88,26 +92,56 @@ def module_bindings(
     imported: set[str] = set()
     project_aliases: dict[str, str] = {}
     sources: dict[str, tuple[str, str]] = {}
-    assignments: list[tuple[str, str, str]] = []
-    for node in module_scope(tree):
-        if name := bound_name(node):
-            defined.add(name)
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for _, local, path in import_bindings(node, package):
-                imported.add(local)
-                if path is not None:
-                    sources[local] = _symbol_path(path)
-                if path is not None and path in known:
-                    project_aliases[local] = path
-        assignments.extend(_assignments(node))
+    assignments: dict[str, list[tuple[str, str]]] = {}
+    for statement in tree.body:
+        # A direct module statement replaces earlier values; a definition in
+        # a conditional block may instead be a fallback for an import.
+        for name in _overwritten_names(statement):
+            imported.discard(name)
+            project_aliases.pop(name, None)
+            sources.pop(name, None)
+            assignments.pop(name, None)
+        for node in module_scope(statement, runtime_only=True):
+            if binding := bound_name(node):
+                defined.add(binding)
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for _, local, path in import_bindings(node, package):
+                    imported.add(local)
+                    if path is not None:
+                        sources[local] = _symbol_path(path)
+                        if path in known:
+                            project_aliases[local] = path
+            for local, root, tail in _assignments(node):
+                assignments.setdefault(local, []).append((root, tail))
 
     aliases = _expand_aliases(module, assignments, imported, project_aliases, sources)
     return _ModuleBindings(defined - aliases, imported | aliases, sources)
 
 
+def _overwritten_names(statement: ast.stmt) -> Iterator[str]:
+    if isinstance(statement, ast.AnnAssign) and statement.value is None:
+        return
+    # A reference to the existing binding can still be a simple alias.
+    reads_previous = {local for local, root, _ in _assignments(statement) if local == root}
+    targets: tuple[ast.expr, ...]
+    if isinstance(statement, ast.AugAssign):
+        targets = (statement.target,)
+    elif isinstance(statement, ast.Assign):
+        targets = tuple(statement.targets)
+    else:
+        yield from (name for name in defined_names(statement) if name not in reads_previous)
+        return
+    yield from (
+        name
+        for target in targets
+        for node in ast.walk(target)
+        if (name := bound_name(node)) and name not in reads_previous
+    )
+
+
 def _expand_aliases(
     module: str,
-    assignments: list[tuple[str, str, str]],
+    assignments: dict[str, list[tuple[str, str]]],
     imported: set[str],
     project_aliases: dict[str, str],
     sources: dict[str, tuple[str, str]],
@@ -115,16 +149,21 @@ def _expand_aliases(
     aliases: set[str] = set()
     while True:
         before = len(aliases) + len(project_aliases)
-        for local, root, tail in assignments:
-            if root in project_aliases:
-                path = project_aliases[root] + (f".{tail}" if tail else "")
-                project_aliases.setdefault(local, path)
-                sources[local] = _symbol_path(path)
-            elif not tail and (root in imported or root in aliases):
-                sources[local] = (module, root)
-            else:
-                continue
-            aliases.add(local)
+        for local, edges in assignments.items():
+            for root, tail in edges:
+                if local == root and not tail:
+                    if root in imported:
+                        aliases.add(local)
+                    continue
+                if root in project_aliases:
+                    path = project_aliases[root] + (f".{tail}" if tail else "")
+                    project_aliases.setdefault(local, path)
+                    sources[local] = _symbol_path(path)
+                elif not tail and (root in imported or root in aliases):
+                    sources[local] = (module, root)
+                else:
+                    continue
+                aliases.add(local)
         if len(aliases) + len(project_aliases) == before:
             return aliases
 

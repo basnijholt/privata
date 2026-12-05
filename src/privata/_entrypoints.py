@@ -6,10 +6,10 @@ import re
 import sys
 from typing import TYPE_CHECKING
 
-from privata._all import all_declaration
 from privata._bindings import module_bindings, module_prefixes
 from privata._exports import has_module_getattr
 from privata._models import TachInterfaceIssue
+from privata._modules import is_dotted_identifier
 
 if sys.version_info >= (3, 11):  # pragma: no cover
     import tomllib
@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from privata._models import Module, UnparsableModule
 
 _ENTRYPOINT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_\\.]*:[A-Za-z_][A-Za-z0-9_]*$")
-_LITERAL_DOTTED_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _UVICORN_RE = re.compile(r"\buvicorn\s+([A-Za-z_][A-Za-z0-9_\.]*):([A-Za-z_][A-Za-z0-9_]*)\b")
 
 
@@ -93,14 +92,10 @@ def _literal_interfaces(path: Path) -> Iterator[tuple[str, list[str]]]:
         exposed = interface.get("expose", [])
         if not isinstance(sources, list) or not isinstance(exposed, list):
             continue
-        names = [name for name in exposed if _is_literal_name(name)]
+        names = [name for name in exposed if is_dotted_identifier(name)]
         for source in sources:
-            if _is_literal_name(source):
+            if is_dotted_identifier(source):
                 yield source, names
-
-
-def _is_literal_name(raw: object) -> bool:
-    return isinstance(raw, str) and _LITERAL_DOTTED_NAME_RE.fullmatch(raw) is not None
 
 
 def _interface_symbol(source: str, exposed: str) -> tuple[str, str]:
@@ -126,6 +121,8 @@ def collect_tach_interface_issues(  # noqa: C901
         return []
     known = modules.keys() | module_prefixes(modules)
     unparsable = {item.module for item in unparsable_modules}
+    unchecked = unparsable | (module_prefixes(unparsable) - known)
+    known |= unchecked
     missing: set[tuple[str, str, str]] = set()
     # None means a star import or a dynamic hook can supply any name.
     exports: dict[str, set[str] | None] = {}
@@ -136,10 +133,10 @@ def collect_tach_interface_issues(  # noqa: C901
             missing.add(("missing_module", source, ""))
             continue
         for exposed in names:
-            if f"{source}.{exposed}" in known or f"{source}.{exposed}" in unparsable:
+            if f"{source}.{exposed}" in known:
                 continue
             target, name = _interface_symbol(source, exposed)
-            if target in unparsable:
+            if target in unchecked:
                 continue
             if target not in modules:
                 missing.add(("missing_module", target, ""))
@@ -157,9 +154,4 @@ def collect_tach_interface_issues(  # noqa: C901
 
 def _tach_bindings(module: Module, tree: ast.Module, known: set[str]) -> set[str] | None:
     defined, imported, _ = module_bindings(tree, module.name, module.package_parts, known)
-    if "*" in imported:
-        return None
-    if not has_module_getattr(tree):
-        return defined | imported
-    literal = all_declaration(tree).names
-    return None if literal is None else defined | imported | literal
+    return None if "*" in imported or has_module_getattr(tree) else defined | imported

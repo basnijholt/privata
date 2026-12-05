@@ -159,7 +159,7 @@ from .facade import (
     Early,  # privata: ignore
     Late,
 )
-from .facade import *
+
 from .facade import __all__, __name__
 from .cycle1 import Loop
 from . import defs
@@ -243,7 +243,6 @@ from annotation import Bare, Imported
     ]
     assert [(r.module, r.name) for r in find_indirect_symbol_imports(tmp_path)] == [
         ("facade", "Star"),
-        ("lazy", "Absent"),
         ("lazy", "Value"),
         ("dynamic", "Implicit"),
         ("annotation", "Bare"),
@@ -274,7 +273,7 @@ from . import api as f
 import pkg.api
 import pkg.api as direct
 pkg.api.Leak; pkg.api.Leak  # yes
-alias = direct
+import pkg.api as alias
 alias.Leak  # yes
 f: int
 f.Leak  # yes
@@ -322,16 +321,19 @@ def nonlocal_read():
         nonlocal mod
         return mod.Leak  # yes
 
-def local_before_import():
-    other.Leak
+def function_from_import():
     from . import api as other
     other.Leak  # yes
 
+def external_shadow():
+    from external import f
+    f.Leak
+
 def enclosed_class():
     f = object()
-    class NoClosureForLocal:
-        f.Leak  # yes
+    class LocalShadows:
         f = object()
+        f.Leak
     class UsesClosure:
         f.Leak
 
@@ -339,16 +341,17 @@ async def local_import(f):
     f.Leak
     from . import api as other
     other.Leak  # yes
-    async for other in other.Leak:  # yes
-        other.Leak
+    async for item in other.Leak:  # yes
+        item.Leak
 
-class C:
+@f.Leak  # yes
+class C(f.Leak):  # yes
     import pkg.api as k
     k.Leak  # yes
     f = object()
     f.Leak
     del f
-    f.Leak  # yes
+    f.Leak
     class Inner:
         k.Leak
         f.Leak  # yes
@@ -365,11 +368,11 @@ class C:
 [f.Leak for x in stuff]  # yes
 lambda f=f.Leak: f.Leak  # yes
 lambda: f.Leak  # yes
-for direct in direct.Leak:  # yes
-    direct.Leak
-if (alias := object()):
-    alias.Leak
-alias += f.Leak  # yes
+for item in direct.Leak:  # yes
+    item.Leak
+if (local := object()):
+    local.Leak
+local += f.Leak  # yes
 
 def later(): return later_import.Leak  # yes
 from . import api as later_import
@@ -429,3 +432,120 @@ origin = []
         },
     )
     assert main([str(tmp_path), "--no-reexports"]) == 0
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conditional_arms_do_not_share_receiver_bindings(tmp_path: Path, *, reverse: bool) -> None:
+    imported = "    backend.connect()  # indirect\n"
+    local = "    backend = NativeBackend()\n    backend.connect()\n"
+    first, second = (imported, local) if reverse else (local, imported)
+    body = f"import facade as backend\nif condition:\n{first}else:\n{second}backend.connect()\n"
+    _write(tmp_path, {"facade.py": "from ext import connect\n", "consumer.py": body})
+    assert [f.lineno for f in find_indirect_symbol_imports(tmp_path)] == [
+        n for n, line in enumerate(body.splitlines(), 1) if "# indirect" in line
+    ]
+
+
+def test_runtime_bindings_skip_type_only_imports_but_consumers_are_checked(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "facade.py": "from ext import Service\n",
+            "lazy.py": """\
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from facade import Service as Service
+else:
+    from ext import Runtime as Runtime
+if not TYPE_CHECKING:
+    from ext import Kept as Kept
+else:
+    from facade import Service as Static
+__all__ = ['Service']
+def __getattr__(name): ...
+""",
+            "consumer.py": """\
+from typing import TYPE_CHECKING
+from lazy import Service, Unlisted
+if TYPE_CHECKING:
+    import facade
+    item: facade.Service
+""",
+        },
+    )
+    assert [(f.module, f.name, f.kind) for f in find_reexport_issues(tmp_path)] == [
+        ("lazy", "Runtime", "self_reexport"),
+        ("lazy", "Kept", "self_reexport"),
+    ]
+    assert [(f.imported_by, f.module, f.name) for f in find_indirect_symbol_imports(tmp_path)] == [
+        ("consumer", "facade", "Service"),
+        ("lazy", "facade", "Service"),
+        ("lazy", "facade", "Service"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "connect = traced(connect)",
+        "connect: object = traced(connect)",
+        "connect = dependency.connect",
+        "def connect(): ...",
+        "class connect: pass",
+        "connect += 1",
+        "connect, other = (1, 2)",
+        pytest.param(
+            "type connect = int",
+            marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695 syntax"),
+        ),
+    ],
+)
+def test_top_level_definition_replaces_previous_alias_provenance(
+    tmp_path: Path, replacement: str
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "origin.py": "def connect(): ...\n",
+            "service.py": f"""\
+import origin as _impl
+import dependency
+connect = _impl.connect
+{replacement}
+__all__ = ['connect']
+""",
+            "facade.py": "from service import connect\n",
+            "consumer.py": "from service import connect\nfrom facade import connect\n",
+        },
+    )
+    assert find_reexport_issues(tmp_path) == []
+    assert [(f.module, f.name, f.defined_in) for f in find_indirect_symbol_imports(tmp_path)] == [
+        ("facade", "connect", "service"),
+    ]
+
+
+def test_star_import_expands_literal_all_only(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "pkg/source.py": "class Service: pass\n",
+            "pkg/facade.py": """\
+from .source import Service
+Service = Service
+def home(): ...
+__all__ = ['Service', 'home']
+""",
+            "pkg/no_all.py": "from .source import Service\n",
+            "pkg/empty_all.py": "from .source import Service\n__all__ = []\n",
+            "pkg/consumer.py": """\
+from .facade import *
+from .facade import *  # privata: ignore
+from .no_all import *
+from .empty_all import *
+""",
+        },
+    )
+    findings = find_indirect_symbol_imports(tmp_path)
+    assert [(f.module, f.name, f.lineno, f.defined_in) for f in findings] == [
+        ("pkg.facade", "Service", 1, "pkg.source"),
+    ]
