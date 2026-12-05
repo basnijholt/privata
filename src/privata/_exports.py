@@ -42,7 +42,7 @@ def collect_export_issues(
         public_bindings = _public_bindings(module.tree)
 
         # PEP 562 allows a module-level __getattr__ to supply otherwise unbound exports.
-        has_module_getattr = "__getattr__" in all_bindings
+        has_module_getattr = _has_module_getattr(module.tree)
         if not has_module_getattr:
             issues.extend(
                 ExportIssue(
@@ -106,6 +106,28 @@ def _public_bindings(tree: ast.Module) -> set[str]:
         include_imports=False,
     )
     return bindings
+
+
+def _has_module_getattr(tree: ast.Module) -> bool:
+    """Detect a module-level runtime binding, not just an annotation."""
+    binding_nodes = (
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+        ast.Assign,
+        ast.AnnAssign,
+        ast.Import,
+        ast.ImportFrom,
+    )
+    blocks = [tree.body]
+    while blocks:
+        for node in blocks.pop():
+            if isinstance(node, ast.AnnAssign) and node.value is None:
+                continue
+            if isinstance(node, binding_nodes) and "__getattr__" in _bound_names(node):
+                return True
+            blocks.extend(_nested_public_binding_statements(node))
+    return False
 
 
 def _collect_bound_names(

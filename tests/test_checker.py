@@ -734,8 +734,17 @@ def test_literal_all_reports_private_lazy_export(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "hook_binding",
-    ["from ._lazy import __getattr__", "from . import _lazy\n__getattr__ = _lazy.__getattr__"],
-    ids=["import", "assignment"],
+    [
+        "from ._lazy import __getattr__",
+        "from . import _lazy\n__getattr__ = _lazy.__getattr__",
+        "from collections.abc import Callable\n"
+        "from . import _lazy\n"
+        "try:\n"
+        "    __getattr__: Callable[[str], object] = _lazy.__getattr__\n"
+        "except AttributeError:\n"
+        "    pass",
+    ],
+    ids=["import", "assignment", "annotated-assignment-in-try"],
 )
 def test_literal_all_accepts_lazy_exports_with_bound_module_getattr(
     tmp_path: Path, hook_binding: str
@@ -757,8 +766,9 @@ def test_literal_all_accepts_lazy_exports_with_bound_module_getattr(
         "",
         "def __dir__():\n    return __all__\n",
         "class _Container:\n    def __getattr__(self, name):\n        raise AttributeError(name)\n",
+        "from collections.abc import Callable\n__getattr__: Callable[[str], object]\n",
     ],
-    ids=["no-hooks", "module-dir", "class-getattr"],
+    ids=["no-hooks", "module-dir", "class-getattr", "annotation-only"],
 )
 def test_literal_all_reports_unknown_without_module_getattr(
     tmp_path: Path, other_bindings: str
