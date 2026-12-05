@@ -156,5 +156,7 @@ def collect_tach_interface_issues(  # noqa: C901
 
 
 def _tach_bindings(module: Module, tree: ast.Module, known: set[str]) -> set[str] | None:
-    defined, imported, _ = module_bindings(tree, module.name, module.package_parts, known)
-    return None if "*" in imported or has_module_getattr(tree) else defined | imported
+    bindings = module_bindings(tree, module.name, module.package_parts, known)
+    if "*" in bindings.imported or has_module_getattr(tree):
+        return None
+    return bindings.defined | bindings.imported

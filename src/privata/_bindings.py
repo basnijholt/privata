@@ -27,6 +27,7 @@ class _ModuleBindings(NamedTuple):
     defined: set[str]
     imported: set[str]
     sources: dict[str, tuple[str, str]]
+    runtime_defined: set[str]
 
 
 def module_prefixes(modules: Iterable[str]) -> set[str]:
@@ -80,6 +81,20 @@ def import_bindings(
             yield alias, alias.asname or alias.name, f"{source}.{alias.name}" if source else None
 
 
+def project_module_target(
+    node: ast.Import | ast.ImportFrom,
+    path: str | None,
+    known: set[str],
+    shadowed_submodules: frozenset[str],
+) -> str | None:
+    """Distinguish a module import from a same-named package attribute."""
+    if path is None or path not in known:
+        return None
+    if isinstance(node, ast.ImportFrom) and path in shadowed_submodules:
+        return None
+    return path
+
+
 def _assignments(node: ast.AST) -> Iterator[tuple[str, str, str]]:
     match node:
         case ast.Assign(targets=targets, value=value):
@@ -96,10 +111,16 @@ def _assignments(node: ast.AST) -> Iterator[tuple[str, str, str]]:
 
 
 def module_bindings(
-    tree: ast.Module, module: str, package: tuple[str, ...], known: set[str]
+    tree: ast.Module,
+    module: str,
+    package: tuple[str, ...],
+    known: set[str],
+    *,
+    shadowed_submodules: frozenset[str] = frozenset(),
 ) -> _ModuleBindings:
     """Separate local definitions from imports and aliases to those imports."""
-    defined: set[str] = set()
+    all_defined: set[str] = set()
+    runtime_defined: set[str] = set()
     imported: set[str] = set()
     project_aliases: dict[str, str] = {}
     sources: dict[str, tuple[str, str]] = {}
@@ -114,22 +135,29 @@ def module_bindings(
             assignments.pop(name, None)
         # Local definitions also serve typing-only consumers; only runtime
         # imports and assignments determine re-export provenance.
-        defined.update(
+        all_defined.update(
             definition for node in module_scope(statement) if (definition := bound_name(node))
         )
         for node in module_scope(statement, runtime_only=True):
+            if binding := bound_name(node):
+                runtime_defined.add(binding)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for _, local, path in import_bindings(node, package):
                     imported.add(local)
                     if path is not None:
                         sources[local] = _symbol_path(path)
-                        if path in known:
-                            project_aliases[local] = path
+                    if target := project_module_target(node, path, known, shadowed_submodules):
+                        project_aliases[local] = target
+                    else:
+                        project_aliases.pop(local, None)
             for local, root, tail in _assignments(node):
                 assignments.setdefault(local, []).append((root, tail))
 
     aliases = _expand_aliases(module, assignments, imported, project_aliases, sources, known)
-    return _ModuleBindings(defined - aliases, imported | aliases, sources)
+    bound_imports = imported | aliases
+    runtime_defined -= aliases
+    defined = runtime_defined | (all_defined - bound_imports)
+    return _ModuleBindings(defined, bound_imports, sources, runtime_defined)
 
 
 def _overwritten_names(statement: ast.stmt) -> Iterator[str]:

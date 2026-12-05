@@ -643,12 +643,16 @@ def test_facade_symbol_can_shadow_a_same_named_submodule(
             "pyproject.toml": '[tool.privata.allow-reexports]\npkg = ["run"]\n',
             "pkg/__init__.py": f"{package_import}\n__all__ = ['run']\n",
             "pkg/run.py": "def run(): ...\n",
-            "consumer.py": "from pkg import run\nimport pkg\npkg.run\n",
+            "consumer.py": "from pkg import run\nimport pkg\npkg.run\nrun.attr\n",
         },
     )
     assert find_reexport_issues(tmp_path) == []
     findings = find_indirect_symbol_imports(tmp_path)
-    expected = [("pkg", "run", 1, origin), ("pkg", "run", 3, origin)] if origin else []
+    expected = (
+        [("pkg", "run", 1, origin), ("pkg", "run", 3, origin)]
+        if origin
+        else [("pkg.run", "attr", 4, None)]
+    )
     assert [(r.module, r.name, r.lineno, r.defined_in) for r in findings] == expected
 
 
@@ -685,3 +689,47 @@ __all__ = ['connect']
     assert [(r.name, r.defined_in) for r in find_indirect_symbol_imports(tmp_path)] == [
         ("connect", "impl")
     ]
+
+
+def test_type_only_definition_does_not_mask_runtime_import(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "impl.py": "class Client: ...\n",
+            "api.py": """\
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    class Client: ...
+else:
+    from impl import Client
+__all__ = ['Client']
+""",
+            "consumer.py": "from api import Client\n",
+        },
+    )
+    assert [(r.name, r.kind) for r in find_reexport_issues(tmp_path)] == [
+        ("Client", "all_reexport")
+    ]
+    _write(tmp_path, {"pyproject.toml": '[tool.privata.allow-reexports]\napi = ["Client"]\n'})
+    assert find_reexport_issues(tmp_path) == []
+    assert [(r.name, r.defined_in) for r in find_indirect_symbol_imports(tmp_path)] == [
+        ("Client", "impl")
+    ]
+
+
+def test_package_object_shadowing_submodule_is_not_a_module_receiver(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "pkg/__init__.py": "from .settings import Settings\nsettings = Settings()\n",
+            "pkg/settings.py": "class Settings:\n    timeout = 30\n",
+            "defaults.py": """\
+from pkg import settings
+DEFAULT = settings.timeout
+__all__ = ['DEFAULT']
+""",
+            "consumer.py": "from defaults import DEFAULT\n",
+        },
+    )
+    assert find_reexport_issues(tmp_path) == []
+    assert find_indirect_symbol_imports(tmp_path) == []

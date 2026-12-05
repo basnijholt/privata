@@ -47,9 +47,17 @@ class _ModuleInterface(NamedTuple):
 
 
 def _interface(
-    module: Module, tree: ast.Module, known: set[str], *, strict: bool
+    module: Module,
+    tree: ast.Module,
+    known: set[str],
+    shadowed_submodules: frozenset[str],
+    *,
+    strict: bool,
 ) -> _ModuleInterface:
-    defined, imported, sources = module_bindings(tree, module.name, module.package_parts, known)
+    bindings = module_bindings(
+        tree, module.name, module.package_parts, known, shadowed_submodules=shadowed_submodules
+    )
+    defined, imported = bindings.defined, bindings.imported
     decl = all_declaration(tree, strict=strict)
     getattr_hook = has_module_getattr(tree)
     names = decl.names or set()
@@ -65,13 +73,35 @@ def _interface(
     return _ModuleInterface(
         defined,
         imported,
-        sources,
+        bindings.sources,
         getattr_hook,
         None if decl.names is None else frozenset(decl.names),
         (names if "*" in imported else names & imported) - defined,
         decl.lineno,
         explicit,
     )
+
+
+def _shadowed_submodules(
+    modules: dict[str, Module],
+    trees: dict[str, ast.Module],
+    known: set[str],
+    prefixes: set[str],
+) -> frozenset[str]:
+    """Find child module names shadowed by runtime bindings in their parent."""
+    parents = {
+        name: module_bindings(trees[name], name, modules[name].package_parts, known)
+        for name in prefixes & trees.keys()
+    }
+    shadowed: set[str] = set()
+    for path in known:
+        parent, _, name = path.rpartition(".")
+        if (bindings := parents.get(parent)) and (
+            name in bindings.runtime_defined
+            or (name in bindings.imported and bindings.sources.get(name) != (parent, name))
+        ):
+            shadowed.add(path)
+    return frozenset(shadowed)
 
 
 def collect_reexport_findings(  # noqa: PLR0913
@@ -84,10 +114,12 @@ def collect_reexport_findings(  # noqa: PLR0913
     require_all: bool,
 ) -> tuple[list[ReexportIssue], list[IndirectSymbolImport]]:
     """Check explicit re-exports and trace production imports to their definitions."""
-    known = modules.keys() | module_prefixes(modules)
+    prefixes = module_prefixes(modules)
+    known = modules.keys() | prefixes
     trees = {name: module.tree for name, module in modules.items() if module.tree is not None}
+    shadowed_submodules = _shadowed_submodules(modules, trees, known, prefixes)
     interfaces = {
-        name: _interface(modules[name], tree, known, strict=require_all)
+        name: _interface(modules[name], tree, known, shadowed_submodules, strict=require_all)
         for name, tree in trees.items()
     }
     config_path = project_root / "pyproject.toml"
@@ -121,7 +153,9 @@ def collect_reexport_findings(  # noqa: PLR0913
             if symbol not in allowed
         )
     issues.sort(key=lambda item: (str(item.path), item.lineno, item.module, item.kind, item.name))
-    return issues, _collect_indirect_symbol_imports(modules, trees, interfaces, known)
+    return issues, _collect_indirect_symbol_imports(
+        modules, trees, interfaces, known, shadowed_submodules
+    )
 
 
 def _symbol_reads(
@@ -129,6 +163,7 @@ def _symbol_reads(
     tree: ast.Module,
     known: set[str],
     interfaces: dict[str, _ModuleInterface],
+    shadowed_submodules: frozenset[str],
 ) -> Iterator[tuple[str, str, int]]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom):
@@ -140,7 +175,9 @@ def _symbol_reads(
         for alias in node.names:
             names = literal if alias.name == "*" else (alias.name,)
             yield from ((source, name, alias.lineno) for name in names)
-    for attribute, source in module_attribute_reads(tree, consumer.package_parts, known):
+    for attribute, source in module_attribute_reads(
+        tree, consumer.package_parts, known, shadowed_submodules=shadowed_submodules
+    ):
         yield source, attribute.attr, attribute.lineno
 
 
@@ -149,11 +186,13 @@ def _collect_indirect_symbol_imports(
     trees: dict[str, ast.Module],
     interfaces: dict[str, _ModuleInterface],
     known: set[str],
+    shadowed_submodules: frozenset[str],
 ) -> list[IndirectSymbolImport]:
     findings: list[IndirectSymbolImport] = []
     for consumer_name, tree in trees.items():
         consumer = modules[consumer_name]
-        for target, name, lineno in set(_symbol_reads(consumer, tree, known, interfaces)):
+        reads = _symbol_reads(consumer, tree, known, interfaces, shadowed_submodules)
+        for target, name, lineno in set(reads):
             if target not in interfaces or lineno in consumer.ignored_lines:
                 continue
             interface = interfaces[target]

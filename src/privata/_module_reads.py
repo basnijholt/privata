@@ -7,7 +7,7 @@ from collections import defaultdict
 from functools import cache
 from typing import TYPE_CHECKING
 
-from privata._bindings import bound_name, import_bindings
+from privata._bindings import bound_name, import_bindings, project_module_target
 from privata._modules import dotted_name
 
 if TYPE_CHECKING:
@@ -59,13 +59,19 @@ def _scope_nodes(body: Iterable[ast.AST]) -> Iterator[_ScopeNode]:
 
 
 def _bindings(
-    nodes: list[_ScopeNode], package: tuple[str, ...], known: set[str], *, lexical_locals: bool
+    nodes: list[_ScopeNode],
+    package: tuple[str, ...],
+    known: set[str],
+    shadowed_submodules: frozenset[str],
+    *,
+    lexical_locals: bool,
 ) -> _Bindings:
     bindings: _Bindings = defaultdict(list)
     for node, arms, _, _ in nodes:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for _, local, path in import_bindings(node, package):
-                bindings[local].append((arms, path if path is not None and path in known else None))
+                target = project_module_target(node, path, known, shadowed_submodules)
+                bindings[local].append((arms, target))
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
             bindings[node.id].append((arms, None))
         elif lexical_locals and isinstance(node, ast.AnnAssign) and node.value is None:
@@ -89,7 +95,11 @@ def _visible(base: _Aliases, bindings: _Bindings, arms: _Arms, params: set[str])
 
 
 def module_attribute_reads(
-    tree: ast.Module, package: tuple[str, ...], known: set[str]
+    tree: ast.Module,
+    package: tuple[str, ...],
+    known: set[str],
+    *,
+    shadowed_submodules: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[ast.Attribute, str]]:
     """Resolve only unambiguous module imports, without mutating parent or sibling scopes."""
 
@@ -102,7 +112,9 @@ def module_attribute_reads(
     ) -> Iterator[tuple[ast.Attribute, str]]:
         nodes = list(_scope_nodes(body))
         lexical_locals = not isinstance(owner, (ast.Module, ast.ClassDef))
-        bindings = _bindings(nodes, package, known, lexical_locals=lexical_locals)
+        bindings = _bindings(
+            nodes, package, known, shadowed_submodules, lexical_locals=lexical_locals
+        )
         globals_ = {
             name for node, *_ in nodes if isinstance(node, ast.Global) for name in node.names
         }
