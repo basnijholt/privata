@@ -20,6 +20,7 @@ from privata._source_roots import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 _ROUTE_DECORATORS = {
@@ -338,6 +339,19 @@ def _is_framework_constructor_call(node: ast.expr) -> bool:
         return False
     short = callee.rsplit(".", 1)[-1]
     return short in _FRAMEWORK_CONSTRUCTORS
+
+
+def defined_names(node: ast.stmt) -> Iterator[str]:
+    """Yield the names bound by a definition statement."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        yield node.name
+    elif isinstance(node, ast.Assign):
+        for target in node.targets:
+            yield from names_from_target(target)
+    elif isinstance(node, ast.AnnAssign):
+        yield from names_from_target(node.target)
+    elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+        yield from names_from_target(node.name)
 
 
 def names_from_target(node: ast.expr) -> list[str]:

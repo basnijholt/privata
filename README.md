@@ -78,7 +78,7 @@ Use Privata as a pre-commit hook in another repository:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.9.0
+    rev: v0.9.2
     hooks:
       - id: privata
 ```
@@ -90,7 +90,7 @@ For a less strict setup that only runs when requested:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.9.0
+    rev: v0.9.2
     hooks:
       - id: privata-manual
 ```
@@ -160,7 +160,7 @@ It skips:
 - classes that reach attributes by a computed name, such as `getattr(self, "visit_" + kind)`, since such a class may call any of its own methods without ever spelling the name out
 - classes with class keywords such as `metaclass=`, and classes with decorators other than `@dataclass` and `@final`
 - private classes, classes listed in their own module's `__all__` (subject to `--require-all` above), classes re-exported by a package `__init__.py` or a facade, and classes exposed through entry points or Tach interfaces
-- classes exposed in the public type signatures of those re-exported classes, entry points, or Tach interfaces
+- classes exposed in the public type signatures of eligible `__all__` exports, re-exports, entry points, or Tach interfaces
 - methods with decorators other than `@property`, `@staticmethod`, `@classmethod`, `@cached_property`, `@cache`, `@lru_cache`, and `@final`, since another decorator may register the method under its current name
 - methods that call the same method through `super()`, since cooperative mixins must preserve that name
 - dunder methods, methods that are already private, and classes nested inside functions or other classes

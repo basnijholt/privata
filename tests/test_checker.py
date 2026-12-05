@@ -4343,12 +4343,12 @@ def test_annotations_only_follow_type_expressions(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write(
         src / "api.py",
-        """\
-import typing
+        r"""
+import typing as t
 from enum import Enum
+from typing import Annotated as Ann
 
 import outside
-import typing_extensions
 
 class Direct: ...
 class Nested: ...
@@ -4360,13 +4360,13 @@ class Meta: ...
 class Other: ...
 class LogConfig: ...
 class _Private:
-    hidden: LogConfig
+    _hidden: LogConfig
 
 logger: LogConfig
 
 def read() -> tuple[
-    "Direct", "list[Nested]", "!", "\\ud800", typing.Literal["Text", Color.RED],
-    typing_extensions.Annotated[Item, Meta], outside.Other, _Private,
+    "Direct", "list['Nested']", "!", "\ud800", "\x00", t.Literal["Text", Color.RED],
+    Ann[Item, "Meta"], outside.Other, _Private,
 ]: ...
 """,
     )
@@ -4379,24 +4379,24 @@ def read() -> tuple[
     ("definition", "unused"),
     [
         ("Public: dict[str, Item] = make(Extra)", {"Extra", "make"}),
-        ("Public: typing.TypeAlias = Item | Extra", {"make"}),
-        ("Public: typing.Annotated[typing_extensions.TypeAlias, make] = Item | Extra", {"make"}),
+        ("Public: t.TypeAlias = Item | Extra", {"make"}),
+        ("Public: te.Annotated[TA, make] = Item | Extra", {"make"}),
         ("Public = _Other = Item | Extra", {"make"}),
         ("Public = Callable[[Item], Extra]", {"make"}),
-        ('Public = typing.TypeVar("make", Item, Extra)', {"make"}),
-        ('Public = typing.TypeVar("make", bound=Item, default=Extra)', {"make"}),
-        ('Public = ParamSpec("make", default=[Item, Extra])', {"make"}),
-        ('Public = TypeVarTuple("make", default=tuple[Item, Extra])', {"make"}),
-        ('Public = NewType("make", Item)', {"Extra", "make"}),
-        ('Public = NewType("make", tp=Item)', {"Extra", "make"}),
+        ('Public = t.TypeVar("Public", Item, Extra)', {"make"}),
+        ('Public = TV("Public", bound=Item, default=Extra)', {"make"}),
+        ('Public = te.ParamSpec("Public", default=[Item, Extra])', {"make"}),
+        ('Public = te.TypeVarTuple("Public", default=te.Unpack[tuple[Item, Extra]])', {"make"}),
+        ('Public = NewType("Public", Item)', {"Extra", "make"}),
+        ('Public = NewType("Public", tp=Item)', {"Extra", "make"}),
         (
-            'Public = TypedDict("make", {"value": "Item"}, total=Extra, closed=make)',
+            'Public = te.TypedDict("Public", {"value": "Item"}, total=False, closed=True)',
             {"Extra", "make"},
         ),
-        ('Public = NamedTuple("make", [("item", Item), ("extra", Extra)])', {"make"}),
-        ('Public = TypedDict("make", value=Item, total=Extra, closed=make)', {"Extra", "make"}),
+        ('Public = NT("Public", [("item", Item), ("extra", Extra)])', {"make"}),
+        ('Public = NT("Public", item=Item, extra=Extra)', {"make"}),
         ('Public = ForwardRef("Item | Extra")', {"make"}),
-        ('Public = typing.ForwardRef(arg="Item | Extra")', {"make"}),
+        ('Public = t.ForwardRef(arg="Item | Extra")', {"make"}),
         ("Public = cache[make(Extra)]", {"Item", "Extra", "make"}),
         ("Public = make(Item)", {"Item", "Extra", "make"}),
         ("Public = [Item, Extra]", {"Item", "Extra", "make"}),
@@ -4408,11 +4408,112 @@ def test_public_assignments_only_expose_types(
     src = tmp_path / "src"
     _write(
         src / "api.py",
-        f"class Item: ...\nclass Extra: ...\ndef make(*args): ...\n{definition}\n",
+        f"""\
+import typing as t
+from typing import Callable, ForwardRef, NamedTuple as NT, NewType, TypeAlias as TA
+import typing_extensions as te
+from typing_extensions import TypeVar as TV
+
+from dependency import cache
+
+class Item: ...
+class Extra(Item): ...
+def make(*args): ...
+{definition}
+""",
     )
     _write(src / "consumer.py", "from api import Public\n")
 
     assert _symbols(tmp_path) == {("api", name) for name in unused}
+
+
+@pytest.mark.parametrize(
+    ("source", "imported", "unused"),
+    [
+        ("READ = 1\nWRITE = 2\nALL = READ | WRITE\n", "ALL", {"READ", "WRITE"}),
+        (
+            "class Item: ...\nregistry = {Item: 1}\nPUBLIC = registry[Item]\n",
+            "PUBLIC",
+            {"registry", "Item"},
+        ),
+        ("class EventA: ...\nclass EventB: ...\nLoopEvent = EventA | EventB\n", "LoopEvent", set()),
+        ("class Item: ...\nItemList = list[Item]\n", "ItemList", set()),
+        (
+            """\
+from typing import NewType as NT, TypeAlias as TA
+
+class Item: ...
+Explicit: TA = tuple[Item]
+Nominal = NT("Nominal", Item)
+Inner = list[Item]
+Outer = Inner | tuple[Explicit, Nominal, Item]
+""",
+            "Outer",
+            set(),
+        ),
+    ],
+)
+def test_directly_imported_implicit_aliases_require_type_definitions(
+    tmp_path: Path, source: str, imported: str, unused: set[str]
+) -> None:
+    src = tmp_path / "src"
+    _write(src / "api.py", source)
+    _write(src / "consumer.py", f"from api import {imported}\n")
+
+    assert _symbols(tmp_path) == {("api", name) for name in unused}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="Starred subscripts require Python 3.11+")
+def test_starred_type_var_tuple_is_reachable(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        'from typing import TypeVarTuple\nTs = TypeVarTuple("Ts")\ndef get() -> tuple[*Ts]: ...\n',
+    )
+    _write(src / "consumer.py", "from api import get\n")
+
+    assert _symbols(tmp_path) == set()
+
+
+def test_public_signatures_traverse_private_aliases_and_bases(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "api.py",
+        """\
+from typing import TypeAlias
+
+class Item: ...
+class Field: ...
+_Items: TypeAlias = list[Item]
+
+def get() -> _Items: ...
+
+class _Base:
+    item: Field
+
+class Public(_Base): ...
+""",
+    )
+    _write(src / "consumer.py", "from api import Public, get\n")
+
+    assert _symbols(tmp_path, require_all=True) == set()
+
+
+@pytest.mark.parametrize(
+    ("source_import", "base"),
+    [
+        ("from typing import TypedDict", "TypedDict"),
+        ("from typing_extensions import TypedDict as TD", "TD"),
+    ],
+)
+def test_typed_dict_underscore_keys_expose_their_types(
+    tmp_path: Path, source_import: str, base: str
+) -> None:
+    src = tmp_path / "src"
+    _write(src / "api.py", f"{source_import}\nclass Item: ...\nclass Row({base}):\n    _id: Item\n")
+    _write(src / "consumer.py", "from api import Row\n")
+
+    assert _symbols(tmp_path) == set()
 
 
 def test_bare_assignment_follows_its_target_only_in_type_context(tmp_path: Path) -> None:
@@ -4517,3 +4618,58 @@ class Config(BaseModel):
     assert _symbols(tmp_path, require_all=require_all) == set()
     methods = find_method_candidates(tmp_path, require_all=require_all)
     assert {method.name for method in methods} == {"process", "read"}
+
+
+@pytest.mark.parametrize(
+    ("location", "importer", "require_all", "protected"),
+    [
+        ("client.py", "pkg/__init__.py", True, True),
+        ("__init__.py", None, True, True),
+        ("client.py", None, False, True),
+        ("client.py", "consumer.py", True, False),
+    ],
+)
+def test_factory_signatures_protect_methods_only_for_exported_results(
+    tmp_path: Path, location: str, importer: str | None, *, require_all: bool, protected: bool
+) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "pkg" / location,
+        """\
+class Client:
+    def send(self) -> None: ...
+
+def connect() -> Client:
+    return Client()
+
+__all__ = ["connect"]
+""",
+    )
+    if importer is not None:
+        _write(src / importer, "from pkg.client import connect\n")
+
+    methods = find_method_candidates(tmp_path, require_all=require_all)
+    assert [method.name for method in methods] == ([] if protected else ["send"])
+
+
+@pytest.mark.parametrize("exports", ['["connect"]', "[]"])
+def test_star_reexports_only_protect_results_of_exported_factories(
+    tmp_path: Path, exports: str
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(
+        pkg / "client.py",
+        f"""\
+class Client:
+    def send(self) -> None: ...
+
+def connect() -> Client:
+    return Client()
+
+__all__ = {exports}
+""",
+    )
+    _write(pkg / "__init__.py", "from .client import *\n")
+
+    methods = find_method_candidates(tmp_path, require_all=True)
+    assert [method.name for method in methods] == (["send"] if exports == "[]" else [])

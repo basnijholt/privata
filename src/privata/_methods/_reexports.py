@@ -1,12 +1,13 @@
-"""Re-export discovery for public classes, in packages and facade modules."""
+"""Re-export discovery for public definitions, in packages and facade modules."""
 
 from __future__ import annotations
 
 import ast
 from typing import TYPE_CHECKING
 
+from privata._all import all_declaration
 from privata._imports import resolve_import_source
-from privata._modules import type_checking_guard
+from privata._modules import defined_names, type_checking_guard
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -15,22 +16,23 @@ if TYPE_CHECKING:
 
 
 def collect_reexports(modules: Mapping[str, Module]) -> set[tuple[str, str]]:
-    """Return classes exposed by runtime imports in package and facade modules.
+    """Return definitions exposed by runtime imports in package and facade modules.
 
     A package ``__init__.py`` re-exports whatever it imports. Any other module
     re-exports only what its ``__all__`` names, which is the explicit form of
     the same intent: a facade such as ``pkg/api.py`` that imports ``Service``
-    and lists it in ``__all__`` publishes that class just as an ``__init__.py``
+    and lists it in ``__all__`` publishes that name just as an ``__init__.py``
     would.
     """
-    defined_classes = {
+    trees = {name: mod.tree for name, mod in modules.items() if mod.tree is not None}
+    public_definitions = {
         name: {
-            node.name
-            for node in module.tree.body
-            if isinstance(node, ast.ClassDef) and not node.name.startswith("_")
+            defined_name
+            for node in tree.body
+            for defined_name in defined_names(node)
+            if not defined_name.startswith("_")
         }
-        for name, module in modules.items()
-        if module.tree is not None
+        for name, tree in trees.items()
     }
     reexports: set[tuple[str, str]] = set()
     for module in modules.values():
@@ -41,13 +43,14 @@ def collect_reexports(modules: Mapping[str, Module]) -> set[tuple[str, str]]:
             continue
         for node in _runtime_module_imports(module.tree.body):
             source = resolve_import_source(module.package_parts, node.level, node.module)
-            if source is None or source not in defined_classes:
+            if source is None or source not in public_definitions:
                 continue
-            defined = defined_classes[source]
+            defined = public_definitions[source]
             if any(alias.name == "*" for alias in node.names):
+                star_exports = all_declaration(trees[source], strict=True).names
                 reexports.update(
                     (source, name)
-                    for name in defined
+                    for name in (defined if star_exports is None else defined & star_exports)
                     if _is_exposed(name, module, is_package_init=is_package_init)
                 )
             for alias in node.names:

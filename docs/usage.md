@@ -20,7 +20,7 @@ Add Privata to another repository's `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.9.0
+    rev: v0.9.2
     hooks:
       - id: privata
 ```
@@ -33,7 +33,7 @@ For a less strict setup, use the manual hook:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.9.0
+    rev: v0.9.2
     hooks:
       - id: privata-manual
 ```
@@ -105,7 +105,7 @@ Privata skips:
 - classes with class keywords such as `metaclass=`
 - classes with decorators other than `@dataclass` and `@final`
 - private classes, classes listed in their own module's `__all__` (subject to [`--require-all`](#export-validation)), classes re-exported by a package `__init__.py` or a facade, and classes exposed through entry points or a Tach interface
-- classes exposed in the public type signatures of those re-exported classes, entry points, or Tach interfaces
+- classes exposed in the public type signatures of eligible `__all__` exports, re-exports, entry points, or Tach interfaces
 - classes nested inside functions or other classes
 - dunder methods and methods that are already private
 - methods carrying any decorator other than `@property`, `@staticmethod`, `@classmethod`, `@cached_property`, `@cache`, `@lru_cache`, and `@final`
