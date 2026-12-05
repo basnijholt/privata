@@ -40,7 +40,7 @@ def collect_export_issues(
 
         # PEP 562 allows a module-level __getattr__ to supply otherwise unbound exports.
         private_candidates = all_names
-        if not _has_module_getattr(module.tree):
+        if not has_module_getattr(module.tree):
             all_bindings = _all_bindings(module.tree)
             private_candidates = all_names & all_bindings
             issues.extend(
@@ -107,7 +107,7 @@ def _public_bindings(tree: ast.Module) -> set[str]:
     return bindings
 
 
-def _has_module_getattr(tree: ast.Module) -> bool:
+def has_module_getattr(tree: ast.Module) -> bool:
     """Detect a module-level runtime binding, not just an annotation."""
     blocks = [tree.body]
     while blocks:

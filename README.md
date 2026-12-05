@@ -11,13 +11,15 @@
 Find Python code that looks public but is only used privately.
 
 Privata is a static checker for keeping module boundaries intentional.
-It scans your production Python modules and reports five kinds of interface drift:
+It scans your production Python modules and reports interface drift such as:
 
 - public top-level functions, classes, variables, and type aliases that are only used inside their own module
 - public methods such as `Service.helper` that no other production module ever refers to (opt in with `--methods`)
 - imports of private modules such as `pkg._internal` from outside their owning package subtree
 - imports of private top-level symbols such as `pkg.service._Helper` from another production module
 - literal `__all__` declarations that are stale, incomplete, or exporting names that do not exist
+- stale literal Tach interface targets
+- explicit re-exports and indirect symbol imports (opt in with `--no-reexports`)
 
 It is designed for packages and applications where `helper()` should become `_helper()` once it is no longer part of the production interface.
 Test imports do not count, so tests can still reach internals without forcing those internals to stay public.
@@ -72,6 +74,20 @@ Pass `--require-all` to require an accurate `__all__` assigned once as a literal
 Missing declarations are allowed in `__main__.py` and in any module that is empty or contains only a docstring and/or `__future__` imports.
 Generated VCS version files configured in `pyproject.toml` are exempt from unused-symbol, method, and export checks.
 With this flag, listing a local name in a regular module's `__all__` does not exempt it from unused-symbol checks or protect its methods when `--methods` is on. Package `__init__.py` exports and facade re-exports still count as public API.
+
+Pass `--no-reexports` to forbid re-exporting imported names through a literal `__all__` or an explicit `from ... import Name as Name` / `import name as name`.
+It also requires production code to import symbols from their defining modules rather than through a facade, including when reading a symbol as an attribute of an imported module.
+To keep an intentional facade for external callers, add an exception in `pyproject.toml`:
+
+```toml
+[tool.privata.allow-reexports]
+"example" = ["Service", "run"]
+"example.compat" = "*"
+```
+
+`"*"` allows any re-export in that module. Unknown modules and unused exceptions are reported. Allowlisting a facade does not allow production code to import symbols through it.
+
+If `tach.toml` is present, Privata always checks literal `[[interfaces]]` targets for missing modules or symbols. It understands dotted exposures such as `from = ["pkg.teams"]` with `expose = ["resume.fn"]` and skips regex patterns.
 
 Use Privata as a pre-commit hook in another repository:
 
@@ -142,7 +158,7 @@ No module privacy issues found.
 - Console entry points in `pyproject.toml`.
 - Uvicorn entry points in shell scripts and Dockerfiles.
 - Symbols exported through package `__init__.py` and `__all__`.
-- Tach `[[interfaces]]` entries, when `tach.toml` is present.
+- Literal Tach `[[interfaces]]` entries, when `tach.toml` is present, including stale module and symbol names.
 - Module names defined by more than one file across source roots (e.g. `src/utils.py` next to `tests/utils.py`, or `pkg.py` next to `pkg/__init__.py`). Such names are ambiguous at import time and only one file per name can be scanned, so Privata reports the collision instead of silently picking one.
 - Source files that cannot be parsed. A skipped file stops contributing references, so unrelated modules gain findings that are not real while genuine findings disappear. Privata reports the file first and fails the check, rather than reporting results it cannot stand behind. The usual cause is running Privata on an interpreter older than the syntax in the project, such as scanning a project that uses `type X = ...` on Python 3.11.
 

@@ -113,3 +113,37 @@ class SymbolCandidate:
     name: str
     kind: str
     lineno: int
+
+
+@dataclass
+class ReexportIssue:
+    """An explicit re-export or a stale allow-reexports entry."""
+
+    module: str
+    path: Path
+    name: str
+    kind: str
+    lineno: int
+
+
+@dataclass
+class IndirectSymbolImport:
+    """A production module accessing a symbol outside its defining module."""
+
+    module: str
+    name: str
+    path: Path
+    imported_by: str
+    imported_by_path: Path
+    lineno: int
+    defined_in: str | None = None
+
+
+@dataclass
+class TachInterfaceIssue:
+    """A literal Tach interface target that no longer exists."""
+
+    module: str
+    name: str
+    path: Path
+    kind: str

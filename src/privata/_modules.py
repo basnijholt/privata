@@ -234,6 +234,11 @@ def collect_test_consumers(test_source_roots: list[Path]) -> dict[str, Module]:
     return consumers
 
 
+def is_dotted_identifier(raw: object) -> bool:
+    """Return whether every dotted segment is a valid Python identifier."""
+    return isinstance(raw, str) and all(part.isidentifier() for part in raw.split("."))
+
+
 def dotted_name(node: ast.expr) -> str | None:
     """Return a dotted identifier, or None for other expressions."""
     if isinstance(node, ast.Name):
