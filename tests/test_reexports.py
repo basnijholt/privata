@@ -733,3 +733,43 @@ __all__ = ['DEFAULT']
     )
     assert find_reexport_issues(tmp_path) == []
     assert find_indirect_symbol_imports(tmp_path) == []
+
+
+@pytest.mark.parametrize("previous", ["class Client: pass", "import old\nClient = old.Client"])
+def test_top_level_import_replaces_earlier_local_binding(tmp_path: Path, previous: str) -> None:
+    _write(
+        tmp_path,
+        {
+            "old.py": "class Client: pass\n",
+            "impl.py": "class Client: pass\n",
+            "api.py": f"{previous}\nfrom impl import Client\n__all__ = ['Client']\n",
+            "consumer.py": "from api import Client\n",
+        },
+    )
+    issues = find_reexport_issues(tmp_path)
+    assert [(r.name, r.kind) for r in issues] == [("Client", "all_reexport")]
+    assert [(r.name, r.defined_in) for r in find_indirect_symbol_imports(tmp_path)] == [
+        ("Client", "impl")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("[(f := item) for item in items]", []),
+        ("[[(f := item) for item in group] for group in groups]", []),
+        ("[(lambda: (f := item)) for item in items]", ["Leak"]),
+    ],
+)
+def test_comprehension_walrus_shadows_alias_in_enclosing_scope(
+    tmp_path: Path, expression: str, expected: list[str]
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "facade.py": "from ext import Leak\n",
+            "consumer.py": f"import facade as f\ndef _use(items, groups):\n    {expression}\n"
+            "    return f.Leak\n",
+        },
+    )
+    assert [r.name for r in find_indirect_symbol_imports(tmp_path)] == expected

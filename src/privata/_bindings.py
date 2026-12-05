@@ -128,7 +128,8 @@ def module_bindings(
     for statement in tree.body:
         # A direct module statement replaces earlier values; a definition in
         # a conditional block may instead be a fallback for an import.
-        for name in _overwritten_names(statement):
+        for name in _overwritten_names(statement, package):
+            runtime_defined.discard(name)
             imported.discard(name)
             project_aliases.pop(name, None)
             sources.pop(name, None)
@@ -160,7 +161,10 @@ def module_bindings(
     return _ModuleBindings(defined, bound_imports, sources, runtime_defined)
 
 
-def _overwritten_names(statement: ast.stmt) -> Iterator[str]:
+def _overwritten_names(statement: ast.stmt, package: tuple[str, ...]) -> Iterator[str]:
+    if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        yield from (local for _, local, _ in import_bindings(statement, package))
+        return
     if isinstance(statement, ast.AnnAssign) and statement.value is None:
         return
     # A reference to the existing binding can still be a simple alias.

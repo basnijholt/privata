@@ -58,6 +58,17 @@ def _scope_nodes(body: Iterable[ast.AST]) -> Iterator[_ScopeNode]:
             stack.extend((child, arms) for child in reversed(tuple(outer)))
 
 
+def _walrus_names(body: Iterable[ast.AST]) -> Iterator[str]:
+    stack = list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            yield node.target.id
+        stack.extend(ast.iter_child_nodes(node))
+
+
 def _bindings(
     nodes: list[_ScopeNode],
     package: tuple[str, ...],
@@ -67,7 +78,7 @@ def _bindings(
     lexical_locals: bool,
 ) -> _Bindings:
     bindings: _Bindings = defaultdict(list)
-    for node, arms, _, _ in nodes:
+    for node, arms, child, _ in nodes:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for _, local, path in import_bindings(node, package):
                 target = project_module_target(node, path, known, shadowed_submodules)
@@ -77,6 +88,10 @@ def _bindings(
         elif lexical_locals and isinstance(node, ast.AnnAssign) and node.value is None:
             if isinstance(node.target, ast.Name):
                 bindings[node.target.id].append((arms, None))
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            # Comprehension walruses bind outside the comprehension (PEP 572).
+            for walrus_name in _walrus_names(child):
+                bindings[walrus_name].append((arms, None))
         elif name := bound_name(node):
             bindings[name].append((arms, None))
     return bindings
