@@ -58,7 +58,7 @@ Add Privata to another repository's `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.9.2
+    rev: v0.10.0
     hooks:
       - id: privata
 ```
