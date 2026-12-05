@@ -20,7 +20,7 @@ Add Privata to another repository's `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.9.0
+    rev: v0.9.2
     hooks:
       - id: privata
 ```
@@ -33,7 +33,7 @@ For a less strict setup, use the manual hook:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.9.0
+    rev: v0.9.2
     hooks:
       - id: privata-manual
 ```
@@ -46,7 +46,7 @@ pre-commit run --hook-stage manual privata-manual --all-files
 
 ## Public Symbols
 
-Privata reports top-level public symbols that are not imported from another production module:
+Privata reports top-level public symbols that appear to be used only inside their defining module:
 
 ```python
 def helper() -> int:
@@ -94,7 +94,7 @@ Found 13 public methods in 2 classes that could be made private:
 
 The `n of m` count separates two different findings. Twelve of fourteen is one question about the class: is it internal to its module? One of a hundred and forty-three is a single helper that leaked.
 A method counts as used when another production module accesses the name as an attribute, such as `service.helper()`, or names it in a string literal, such as `getattr(service, "helper")`.
-As with top-level symbols, use inside the defining module does not keep a method public, and use from tests does not either.
+Calling a method inside its defining module or from tests does not keep it public.
 Matching is intentionally name-based rather than receiver-aware, so an unrelated attribute with the same name in another module conservatively suppresses the report.
 
 The name of a method can belong to something Privata cannot see, such as a framework base class or a registry, so the check only inspects plain classes and undecorated methods.
@@ -105,6 +105,7 @@ Privata skips:
 - classes with class keywords such as `metaclass=`
 - classes with decorators other than `@dataclass` and `@final`
 - private classes, classes listed in their own module's `__all__` (subject to [`--require-all`](#export-validation)), classes re-exported by a package `__init__.py` or a facade, and classes exposed through entry points or a Tach interface
+- classes exposed in the public type signatures of eligible `__all__` exports, re-exports, entry points, or Tach interfaces
 - classes nested inside functions or other classes
 - dunder methods and methods that are already private
 - methods carrying any decorator other than `@property`, `@staticmethod`, `@classmethod`, `@cached_property`, `@cache`, `@lru_cache`, and `@final`
@@ -163,6 +164,7 @@ The following keep a symbol public:
 - `pyproject.toml` lists the symbol as a console or GUI script entry point
 - a shell script or Dockerfile launches the symbol as a Uvicorn app
 - `tach.toml` exposes the symbol through a `[[interfaces]]` entry
+- a public type signature in the same module exposes the symbol, directly or transitively (also with `--require-all`)
 
 Imports from tests do not count.
 

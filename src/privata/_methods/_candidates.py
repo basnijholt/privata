@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from privata._methods._ast import dotted_name as _dotted_name
 from privata._methods._ast import referenced_names as _referenced_names_in_tree
 from privata._models import Method
+from privata._signatures import collect_signature_reachable
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -63,8 +64,18 @@ def collect_method_candidates(
     either as an attribute access or as a string literal (for ``getattr`` style
     lookups). ``test_references`` supplies extra names for helper modules that
     live in a test source root, mirroring the test-helper rule for symbols.
+    Exported classes and classes reachable through public signatures are exempt.
     """
-    interface = public_interface if public_interface is not None else set()
+    local_exports = {
+        (module.name, name)
+        for module in modules.values()
+        if not require_all or module.path.name == "__init__.py"
+        for name in module.exports
+    }
+    interface = (public_interface or set()) | local_exports
+    interface |= collect_signature_reachable(
+        modules, used_symbols=interface, include_module_exempt_roots=False
+    )
     extra_references = test_references if test_references is not None else {}
     references = _references_by_module(modules)
     base_names = _base_class_names(modules)
@@ -73,14 +84,11 @@ def collect_method_candidates(
     for module in modules.values():
         if module.tree is None:
             continue
-        exports_exempt = not require_all or module.path.name == "__init__.py"
         for node in module.tree.body:
             if not isinstance(node, ast.ClassDef):
                 continue
             decorator_aliases = _decorator_aliases(module.tree, node.lineno)
-            is_exported = (module.name, node.name) in interface or (
-                exports_exempt and node.name in module.exports
-            )
+            is_exported = (module.name, node.name) in interface
             if not _is_checkable_class(
                 node, decorator_aliases, base_names, is_exported=is_exported
             ):

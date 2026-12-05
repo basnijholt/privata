@@ -20,6 +20,7 @@ from privata._source_roots import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 _ROUTE_DECORATORS = {
@@ -233,11 +234,12 @@ def collect_test_consumers(test_source_roots: list[Path]) -> dict[str, Module]:
     return consumers
 
 
-def _dotted_name(node: ast.expr) -> str | None:
+def dotted_name(node: ast.expr) -> str | None:
+    """Return a dotted identifier, or None for other expressions."""
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
-        parent = _dotted_name(node.value)
+        parent = dotted_name(node.value)
         if parent is None:
             return None
         return f"{parent}.{node.attr}"
@@ -318,7 +320,7 @@ def _collect_framework_related_names(tree: ast.Module) -> set[str]:
 
 def _is_pydantic_model(node: ast.ClassDef, known_models: set[str]) -> bool:
     for base in node.bases:
-        base_name = _dotted_name(base)
+        base_name = dotted_name(base)
         if base_name is None:
             continue
         if base_name == "BaseModel" or base_name.endswith(".BaseModel"):
@@ -332,11 +334,24 @@ def _is_pydantic_model(node: ast.ClassDef, known_models: set[str]) -> bool:
 def _is_framework_constructor_call(node: ast.expr) -> bool:
     if not isinstance(node, ast.Call):
         return False
-    callee = _dotted_name(node.func)
+    callee = dotted_name(node.func)
     if callee is None:
         return False
     short = callee.rsplit(".", 1)[-1]
     return short in _FRAMEWORK_CONSTRUCTORS
+
+
+def defined_names(node: ast.stmt) -> Iterator[str]:
+    """Yield the names bound by a definition statement."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        yield node.name
+    elif isinstance(node, ast.Assign):
+        for target in node.targets:
+            yield from names_from_target(target)
+    elif isinstance(node, ast.AnnAssign):
+        yield from names_from_target(node.target)
+    elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+        yield from names_from_target(node.name)
 
 
 def names_from_target(node: ast.expr) -> list[str]:
@@ -355,9 +370,14 @@ def type_checking_guard(node: ast.expr) -> bool | None:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         guarded = type_checking_guard(node.operand)
         return None if guarded is None else not guarded
-    if _dotted_name(node) in {"TYPE_CHECKING", "typing.TYPE_CHECKING"}:
+    if dotted_name(node) in {"TYPE_CHECKING", "typing.TYPE_CHECKING"}:
         return True
     return None
+
+
+def is_public_definition_name(name: str) -> bool:
+    """Return whether a definition name participates in public symbol checks."""
+    return not name.startswith("_") and name not in _ALLOWED_PUBLIC_NAMES
 
 
 def _maybe_add(
@@ -380,7 +400,7 @@ def _maybe_add(
                 ),
             )
         return
-    if name in _ALLOWED_PUBLIC_NAMES:
+    if not is_public_definition_name(name):
         return
     if explicit_exports is not None and name in explicit_exports:
         return
