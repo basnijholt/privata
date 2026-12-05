@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import sys
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,8 @@ from privata import (
     find_indirect_symbol_imports,
     find_reexport_issues,
 )
+from privata._bindings import module_scope
+from privata._config import PrivataConfigError
 from privata.cli import main
 
 if TYPE_CHECKING:
@@ -48,7 +51,7 @@ def test_invalid_config(
     if not config.startswith("["):
         config = "[tool.privata.allow-reexports]\n" + config
     _write(tmp_path, {"pyproject.toml": config})
-    with pytest.raises(ValueError, match=r"allow-reexports|must be a table"):
+    with pytest.raises(PrivataConfigError, match=r"allow-reexports|must be a table"):
         find_reexport_issues(tmp_path)
     assert main([str(tmp_path)]) == 2
     out, err = capsys.readouterr()
@@ -548,4 +551,137 @@ from .empty_all import *
     findings = find_indirect_symbol_imports(tmp_path)
     assert [(f.module, f.name, f.lineno, f.defined_in) for f in findings] == [
         ("pkg.facade", "Service", 1, "pkg.source"),
+    ]
+
+
+def test_cli_reports_invalid_pyproject_but_does_not_swallow_decode_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path, {"pyproject.toml": "[tool.privata\n"})
+    assert main([str(tmp_path)]) == 2
+    assert capsys.readouterr().err.startswith("privata: invalid pyproject.toml:")
+
+    (tmp_path / "pyproject.toml").unlink()
+    (tmp_path / "source.py").write_bytes(b"\xff")
+    with pytest.raises(UnicodeDecodeError):
+        main([str(tmp_path)])
+
+
+@pytest.mark.parametrize(
+    ("symbol", "definition"),
+    [
+        ("Event", "class Event(Protocol): ..."),
+        pytest.param(
+            "CheckFn",
+            "type CheckFn = Callable[[int], bool]",
+            marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695 syntax"),
+        ),
+    ],
+)
+def test_type_only_definitions_are_valid_indirect_check_targets(
+    tmp_path: Path, symbol: str, definition: str
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "types_here.py": f"""\
+from typing import TYPE_CHECKING, Callable, Protocol
+if TYPE_CHECKING:
+    {definition}
+""",
+            "consumer.py": f"""\
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import types_here
+    from types_here import {symbol}
+    value: types_here.{symbol}
+""",
+        },
+    )
+    assert find_indirect_symbol_imports(tmp_path) == []
+
+
+def test_object_attributes_are_local_but_module_members_and_aliases_still_reexport(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "pkg/enums.py": "from enum import Enum\nclass Color(Enum):\n    RED = 1\n",
+            "pkg/facade.py": """\
+from . import enums
+DEFAULT = enums.Color.RED
+NS = enums
+A = NS.Color
+C = A
+LATEST = A.RED
+__all__ = ['DEFAULT', 'C', 'LATEST']
+""",
+            "pkg/use.py": "from .facade import C, DEFAULT, LATEST\n",
+        },
+    )
+    assert [(r.name, r.kind) for r in find_reexport_issues(tmp_path)] == [("C", "all_reexport")]
+    assert [(r.name, r.defined_in) for r in find_indirect_symbol_imports(tmp_path)] == [
+        ("C", "pkg.enums"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("package_import", "origin"),
+    [
+        ("from .run import run", "pkg.run"),
+        ("from . import run", None),
+        ("import pkg.run as run", None),
+    ],
+)
+def test_facade_symbol_can_shadow_a_same_named_submodule(
+    tmp_path: Path, package_import: str, origin: str | None
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "pyproject.toml": '[tool.privata.allow-reexports]\npkg = ["run"]\n',
+            "pkg/__init__.py": f"{package_import}\n__all__ = ['run']\n",
+            "pkg/run.py": "def run(): ...\n",
+            "consumer.py": "from pkg import run\nimport pkg\npkg.run\n",
+        },
+    )
+    assert find_reexport_issues(tmp_path) == []
+    findings = find_indirect_symbol_imports(tmp_path)
+    expected = [("pkg", "run", 1, origin), ("pkg", "run", 3, origin)] if origin else []
+    assert [(r.module, r.name, r.lineno, r.defined_in) for r in findings] == expected
+
+
+def test_deep_expression_is_walked_in_source_order(tmp_path: Path) -> None:
+    source = "total = " + " + ".join(["first", *(["1"] * 1200), "last"]) + "\n"
+    assert [node.id for node in module_scope(ast.parse(source)) if isinstance(node, ast.Name)] == [
+        "total",
+        "first",
+        "last",
+    ]
+    _write(tmp_path, {"deep.py": source})
+    assert find_reexport_issues(tmp_path) == []
+
+
+def test_type_only_definition_does_not_replace_runtime_alias(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "impl.py": "def connect(): ...\n",
+            "facade.py": """\
+from typing import TYPE_CHECKING
+import impl as _impl
+connect = _impl.connect
+if TYPE_CHECKING:
+    def connect(): ...
+__all__ = ['connect']
+""",
+            "consumer.py": "from facade import connect\n",
+        },
+    )
+    assert [(r.name, r.kind) for r in find_reexport_issues(tmp_path)] == [
+        ("connect", "all_reexport")
+    ]
+    assert [(r.name, r.defined_in) for r in find_indirect_symbol_imports(tmp_path)] == [
+        ("connect", "impl")
     ]

@@ -17,6 +17,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+class PrivataConfigError(ValueError):
+    """Invalid Privata project configuration."""
+
+
 @dataclass(frozen=True)
 class PrivataConfig:
     """Validated exceptions to the no-reexports rule."""
@@ -29,25 +33,34 @@ def load_config(project_root: Path) -> PrivataConfig:
     path = project_root / "pyproject.toml"
     if not path.exists():
         return PrivataConfig({})
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        msg = f"invalid pyproject.toml: {error}"
+        raise PrivataConfigError(msg) from error
     tool = data.get("tool")
     table = tool.get("privata", {}) if isinstance(tool, dict) else {}
     if not isinstance(table, dict):
         msg = "[tool.privata] must be a table"
-        raise ValueError(msg)  # noqa: TRY004 - the CLI treats invalid config as ValueError.
+        raise PrivataConfigError(msg)
     if unknown := table.keys() - {"allow-reexports"}:
         keys = ", ".join(sorted(unknown))
         msg = f"[tool.privata] unknown keys: {keys}; supported: allow-reexports"
-        raise ValueError(msg)
+        raise PrivataConfigError(msg)
     raw = table.get("allow-reexports", {})
     if not isinstance(raw, dict):
         msg = "[tool.privata.allow-reexports] must be a table"
-        raise ValueError(msg)  # noqa: TRY004 - the CLI treats invalid config as ValueError.
+        raise PrivataConfigError(msg)
+    return PrivataConfig(_parse_allow_reexports(raw))
+
+
+def _parse_allow_reexports(raw: dict[str, object]) -> dict[str, frozenset[str] | Literal["*"]]:
     allow: dict[str, frozenset[str] | Literal["*"]] = {}
     for module, value in raw.items():
         if not is_dotted_identifier(module):
             msg = f"[tool.privata.allow-reexports] invalid module name: {module!r}"
-            raise ValueError(msg)
+            raise PrivataConfigError(msg)
         if value == "*":
             allow[module] = "*"
             continue
@@ -57,5 +70,5 @@ def load_config(project_root: Path) -> PrivataConfig:
                 allow[module] = frozenset(names)
                 continue
         msg = f"[tool.privata.allow-reexports] {module!r} must be '*' or a list of non-empty names"
-        raise ValueError(msg)
-    return PrivataConfig(allow)
+        raise PrivataConfigError(msg)
+    return allow

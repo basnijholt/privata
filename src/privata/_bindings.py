@@ -11,8 +11,16 @@ from privata._modules import defined_names, dotted_name, type_checking_guard
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_NESTED_SCOPES = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Lambda,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
 
 
 class _ModuleBindings(NamedTuple):
@@ -28,18 +36,21 @@ def module_prefixes(modules: Iterable[str]) -> set[str]:
 
 def module_scope(node: ast.AST, *, runtime_only: bool = False) -> Iterator[ast.AST]:
     """Walk bindings in this scope without entering a nested scope's body."""
-    yield node
-    if isinstance(node, (*_DEFINITIONS, ast.Lambda, *_COMPREHENSIONS)):
-        return
-    children = ast.iter_child_nodes(node)
-    if isinstance(node, ast.AnnAssign) and node.value is None:
-        children = iter((node.annotation,))
-    elif runtime_only and isinstance(node, ast.If):
-        guard = type_checking_guard(node.test)
-        if guard is not None:
-            children = iter(node.orelse if guard else node.body)
-    for child in children:
-        yield from module_scope(child, runtime_only=runtime_only)
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        if isinstance(current, _NESTED_SCOPES):
+            continue
+        if isinstance(current, ast.AnnAssign) and current.value is None:
+            stack.append(current.annotation)
+            continue
+        if runtime_only and isinstance(current, ast.If):
+            guard = type_checking_guard(current.test)
+            if guard is not None:
+                stack.extend(reversed(current.orelse if guard else current.body))
+                continue
+        stack.extend(reversed(tuple(ast.iter_child_nodes(current))))
 
 
 def bound_name(node: ast.AST) -> str | None:
@@ -101,9 +112,12 @@ def module_bindings(
             project_aliases.pop(name, None)
             sources.pop(name, None)
             assignments.pop(name, None)
+        # Local definitions also serve typing-only consumers; only runtime
+        # imports and assignments determine re-export provenance.
+        defined.update(
+            definition for node in module_scope(statement) if (definition := bound_name(node))
+        )
         for node in module_scope(statement, runtime_only=True):
-            if binding := bound_name(node):
-                defined.add(binding)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for _, local, path in import_bindings(node, package):
                     imported.add(local)
@@ -114,7 +128,7 @@ def module_bindings(
             for local, root, tail in _assignments(node):
                 assignments.setdefault(local, []).append((root, tail))
 
-    aliases = _expand_aliases(module, assignments, imported, project_aliases, sources)
+    aliases = _expand_aliases(module, assignments, imported, project_aliases, sources, known)
     return _ModuleBindings(defined - aliases, imported | aliases, sources)
 
 
@@ -139,26 +153,32 @@ def _overwritten_names(statement: ast.stmt) -> Iterator[str]:
     )
 
 
-def _expand_aliases(
+def _expand_aliases(  # noqa: PLR0913
     module: str,
     assignments: dict[str, list[tuple[str, str]]],
     imported: set[str],
     project_aliases: dict[str, str],
     sources: dict[str, tuple[str, str]],
+    known: set[str],
 ) -> set[str]:
-    aliases: set[str] = set()
+    # A self-assignment of an import is still an alias, but keeps its original source.
+    aliases = {
+        local for local, edges in assignments.items() if local in imported and (local, "") in edges
+    }
     while True:
         before = len(aliases) + len(project_aliases)
         for local, edges in assignments.items():
             for root, tail in edges:
                 if local == root and not tail:
-                    if root in imported:
-                        aliases.add(local)
                     continue
                 if root in project_aliases:
                     path = project_aliases[root] + (f".{tail}" if tail else "")
-                    project_aliases.setdefault(local, path)
-                    sources[local] = _symbol_path(path)
+                    parent, name = _symbol_path(path)
+                    if path not in known and parent not in known:
+                        continue
+                    if path in known:
+                        project_aliases.setdefault(local, path)
+                    sources[local] = (parent, name)
                 elif not tail and (root in imported or root in aliases):
                     sources[local] = (module, root)
                 else:

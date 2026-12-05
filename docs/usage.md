@@ -208,7 +208,8 @@ To preserve an intentional public facade, put the allowed names in `pyproject.to
 ```
 
 Keys are dotted module names; quote keys containing dots so TOML doesn't interpret them as nested tables. The values are lists of exact exported names or `"*"` to allow all explicit re-exports from a module.
-Privata reports unknown modules, stale names, and empty or unused wildcard exceptions when `--no-reexports` is enabled. Invalid config is a command error (exit status `2`).
+Privata reports unknown modules, stale names, and empty or unused wildcard exceptions when `--no-reexports` is enabled.
+The `[tool.privata]` configuration is validated on every scan, even without `--no-reexports`. Invalid config is a command error (exit status `2`).
 The allowlist is for making a public API available to external callers; production code within the project must still import directly from the defining module.
 To enable the check in pre-commit, add `args: [--no-reexports]` to the hook entry.
 
@@ -223,6 +224,7 @@ expose = ["resume.fn", "resume", ".*"]
 ```
 
 Here `resume.fn` exposes `fn` in `pkg.teams.resume`, and `resume` exposes the submodule itself. Missing literal targets are reported. Pattern entries such as `".*"` or `"Foo.*"` are skipped, and modules that could not be parsed are reported separately.
+This check inspects `.py` sources; it cannot see compiled extensions that have no `.py` source.
 
 ## Suppressing Findings
 

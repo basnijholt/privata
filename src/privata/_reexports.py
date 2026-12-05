@@ -157,10 +157,15 @@ def _collect_indirect_symbol_imports(
             if target not in interfaces or lineno in consumer.ignored_lines:
                 continue
             interface = interfaces[target]
+            # A package can publish a symbol under the name of one of its
+            # submodules; only a binding to the module itself is exempt.
+            submodule = f"{target}.{name}" in known and (
+                name not in interface.imported or interface.sources.get(name) == (target, name)
+            )
             if (
                 name in _PYTHON_MODULE_ATTRS
                 or name in interface.defined
-                or f"{target}.{name}" in known
+                or submodule
                 or (interface.dynamic and name not in interface.imported)
             ):
                 continue

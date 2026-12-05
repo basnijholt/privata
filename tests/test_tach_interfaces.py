@@ -53,7 +53,7 @@ from = ["pkg", "pkg.missing"]
 expose = ["gone", "deleted.action", "broken.action", "broken"]
 [[interfaces]]
 from = ["pkg.ns"]
-expose = ["child", "removed"]
+expose = ["child", "removed", "typo"]
 [[interfaces]]
 from = ["pkg.invalid_input"]
 expose = "typo"
@@ -67,15 +67,16 @@ expose = "typo"
     assert find_tach_interface_issues(tmp_path) == [
         TachInterfaceIssue("pkg.deleted", "", path, "missing_module"),
         TachInterfaceIssue("pkg.missing", "", path, "missing_module"),
-        TachInterfaceIssue("pkg.ns", "", path, "missing_module"),
         TachInterfaceIssue("pkg", "gone", path, "missing_symbol"),
+        TachInterfaceIssue("pkg.ns", "removed", path, "missing_symbol"),
+        TachInterfaceIssue("pkg.ns", "typo", path, "missing_symbol"),
     ]
     assert main([str(tmp_path)]) == 1
     out, err = capsys.readouterr()
     assert err == ""
     assert out.startswith("Found 1 source file that could not be parsed")
-    assert "Found 4 stale Tach interface entries:\n" in out
-    assert "tach.toml: interface references missing module `pkg.ns`" in out
+    assert "Found 5 stale Tach interface entries:\n" in out
+    assert "tach.toml: interface references missing symbol `pkg.ns.removed`" in out
     assert "tach.toml: interface references missing symbol `pkg.gone`" in out
 
 
@@ -190,3 +191,19 @@ expose = ["inner", "inner.uncertain"]
     assert find_tach_interface_issues(tmp_path) == [
         TachInterfaceIssue("ns.inner.deleted", "", tmp_path / "tach.toml", "missing_module"),
     ]
+
+
+def test_tach_exposes_type_only_local_definitions(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "tach.toml": '[[interfaces]]\nfrom = ["typed"]\nexpose = ["Event"]\n',
+            "typed.py": """\
+from typing import TYPE_CHECKING, Protocol
+if TYPE_CHECKING:
+    class Event(Protocol): ...
+""",
+        },
+    )
+    assert find_tach_interface_issues(tmp_path) == []
+    assert main([str(tmp_path)]) == 0

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from privata._checker import check_project
+from privata._config import PrivataConfigError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -62,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             require_all=args.require_all,
             no_reexports=args.no_reexports,
         )
-    except ValueError as error:
+    except PrivataConfigError as error:
         print(f"privata: {error}", file=sys.stderr)
         return 2
 

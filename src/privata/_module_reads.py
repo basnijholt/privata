@@ -42,17 +42,20 @@ def _parameters(args: ast.arguments) -> set[str]:
     return {arg.arg for arg in ast.iter_child_nodes(args) if isinstance(arg, ast.arg)}
 
 
-def _scope_nodes(body: Iterable[ast.AST], arms: _Arms = frozenset()) -> Iterator[_ScopeNode]:
-    for node in body:
+def _scope_nodes(body: Iterable[ast.AST]) -> Iterator[_ScopeNode]:
+    stack: list[tuple[ast.AST, _Arms]] = [(node, frozenset()) for node in reversed(tuple(body))]
+    while stack:
+        node, arms = stack.pop()
         outer, inner, params = _scope_parts(node)
         yield node, arms, inner, params
         if isinstance(node, ast.If):
             # Opposite signs identify mutually exclusive arms of the same If.
-            yield from _scope_nodes((node.test,), arms)
-            yield from _scope_nodes(node.body, arms | {id(node)})
-            yield from _scope_nodes(node.orelse, arms | {-id(node)})
+            first, second = arms | {id(node)}, arms | {-id(node)}
+            stack.extend((child, second) for child in reversed(node.orelse))
+            stack.extend((child, first) for child in reversed(node.body))
+            stack.append((node.test, arms))
         else:
-            yield from _scope_nodes(outer, arms)
+            stack.extend((child, arms) for child in reversed(tuple(outer)))
 
 
 def _bindings(

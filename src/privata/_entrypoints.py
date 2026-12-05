@@ -139,7 +139,10 @@ def collect_tach_interface_issues(  # noqa: C901
             if target in unchecked:
                 continue
             if target not in modules:
-                missing.add(("missing_module", target, ""))
+                if target in known:
+                    missing.add(("missing_symbol", target, name))
+                else:
+                    missing.add(("missing_module", target, ""))
                 continue
             if target not in exports:
                 module = modules[target]
