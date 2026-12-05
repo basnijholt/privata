@@ -6,7 +6,7 @@ import ast
 from typing import TYPE_CHECKING
 
 from privata._imports import resolve_import_source
-from privata._methods._ast import dotted_name as _dotted_name
+from privata._modules import type_checking_guard
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -78,7 +78,7 @@ def _runtime_module_imports(  # noqa: C901
         if isinstance(node, ast.ImportFrom):
             yield node
         elif isinstance(node, ast.If):
-            guard = _type_checking_guard(node.test)
+            guard = type_checking_guard(node.test)
             if guard is True:
                 yield from _runtime_module_imports(node.orelse)
             elif guard is False:
@@ -100,13 +100,3 @@ def _runtime_module_imports(  # noqa: C901
         elif isinstance(node, ast.Match):
             for case in node.cases:
                 yield from _runtime_module_imports(case.body)
-
-
-def _type_checking_guard(node: ast.expr) -> bool | None:
-    """Return whether a conventional guard disables its body at runtime."""
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        guarded = _type_checking_guard(node.operand)
-        return None if guarded is None else not guarded
-    if _dotted_name(node) in {"TYPE_CHECKING", "typing.TYPE_CHECKING"}:
-        return True
-    return None

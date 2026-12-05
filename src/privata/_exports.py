@@ -6,9 +6,9 @@ import ast
 
 from privata._all import all_declaration
 from privata._models import ExportIssue, Module
-from privata._modules import names_from_target
+from privata._modules import names_from_target, type_checking_guard
 
-_IGNORED_PUBLIC_BINDINGS = {"logger"}
+_IGNORED_PUBLIC_BINDINGS = {"__getattr__", "__dir__", "logger"}
 
 
 def collect_export_issues(
@@ -38,19 +38,21 @@ def collect_export_issues(
                 )
             continue
 
-        all_bindings = _all_bindings(module.tree)
-        public_bindings = _public_bindings(module.tree)
-
-        issues.extend(
-            ExportIssue(
-                module=module.name,
-                path=module.path,
-                name=name,
-                kind="unknown",
-                lineno=lineno,
+        # PEP 562 allows a module-level __getattr__ to supply otherwise unbound exports.
+        private_candidates = all_names
+        if not _has_module_getattr(module.tree):
+            all_bindings = _all_bindings(module.tree)
+            private_candidates = all_names & all_bindings
+            issues.extend(
+                ExportIssue(
+                    module=module.name,
+                    path=module.path,
+                    name=name,
+                    kind="unknown",
+                    lineno=lineno,
+                )
+                for name in sorted(all_names - all_bindings)
             )
-            for name in sorted(all_names - all_bindings)
-        )
 
         issues.extend(
             ExportIssue(
@@ -60,9 +62,10 @@ def collect_export_issues(
                 kind="private",
                 lineno=lineno,
             )
-            for name in sorted(name for name in all_names & all_bindings if _is_private(name))
+            for name in sorted(name for name in private_candidates if _is_private(name))
         )
 
+        public_bindings = _public_bindings(module.tree)
         issues.extend(
             ExportIssue(
                 module=module.name,
@@ -102,6 +105,26 @@ def _public_bindings(tree: ast.Module) -> set[str]:
         include_imports=False,
     )
     return bindings
+
+
+def _has_module_getattr(tree: ast.Module) -> bool:
+    """Detect a module-level runtime binding, not just an annotation."""
+    blocks = [tree.body]
+    while blocks:
+        for node in blocks.pop():
+            if isinstance(node, ast.If):
+                guard = type_checking_guard(node.test)
+                if guard is not None:
+                    blocks.append(node.orelse if guard else node.body)
+                continue
+            if isinstance(node, ast.AnnAssign) and node.value is None:
+                continue
+            if hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+                continue
+            if "__getattr__" in _bound_names(node):
+                return True
+            blocks.extend(_nested_public_binding_statements(node))
+    return False
 
 
 def _collect_bound_names(
