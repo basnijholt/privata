@@ -6,7 +6,7 @@ import ast
 
 from privata._all import all_declaration
 from privata._models import ExportIssue, Module
-from privata._modules import names_from_target
+from privata._modules import names_from_target, type_checking_guard
 
 _IGNORED_PUBLIC_BINDINGS = {"__getattr__", "__dir__", "logger"}
 
@@ -38,12 +38,11 @@ def collect_export_issues(
                 )
             continue
 
-        all_bindings = _all_bindings(module.tree)
-        public_bindings = _public_bindings(module.tree)
-
         # PEP 562 allows a module-level __getattr__ to supply otherwise unbound exports.
-        has_module_getattr = _has_module_getattr(module.tree)
-        if not has_module_getattr:
+        private_candidates = all_names
+        if not _has_module_getattr(module.tree):
+            all_bindings = _all_bindings(module.tree)
+            private_candidates = all_names & all_bindings
             issues.extend(
                 ExportIssue(
                     module=module.name,
@@ -55,7 +54,6 @@ def collect_export_issues(
                 for name in sorted(all_names - all_bindings)
             )
 
-        private_candidates = all_names if has_module_getattr else all_names & all_bindings
         issues.extend(
             ExportIssue(
                 module=module.name,
@@ -67,6 +65,7 @@ def collect_export_issues(
             for name in sorted(name for name in private_candidates if _is_private(name))
         )
 
+        public_bindings = _public_bindings(module.tree)
         issues.extend(
             ExportIssue(
                 module=module.name,
@@ -110,21 +109,19 @@ def _public_bindings(tree: ast.Module) -> set[str]:
 
 def _has_module_getattr(tree: ast.Module) -> bool:
     """Detect a module-level runtime binding, not just an annotation."""
-    binding_nodes = (
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-        ast.ClassDef,
-        ast.Assign,
-        ast.AnnAssign,
-        ast.Import,
-        ast.ImportFrom,
-    )
     blocks = [tree.body]
     while blocks:
         for node in blocks.pop():
+            if isinstance(node, ast.If):
+                guard = type_checking_guard(node.test)
+                if guard is not None:
+                    blocks.append(node.orelse if guard else node.body)
+                continue
             if isinstance(node, ast.AnnAssign) and node.value is None:
                 continue
-            if isinstance(node, binding_nodes) and "__getattr__" in _bound_names(node):
+            if hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+                continue
+            if "__getattr__" in _bound_names(node):
                 return True
             blocks.extend(_nested_public_binding_statements(node))
     return False

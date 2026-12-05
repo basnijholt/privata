@@ -350,6 +350,16 @@ def names_from_target(node: ast.expr) -> list[str]:
     return []
 
 
+def type_checking_guard(node: ast.expr) -> bool | None:
+    """Return whether a recognized TYPE_CHECKING guard skips its body at runtime."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        guarded = type_checking_guard(node.operand)
+        return None if guarded is None else not guarded
+    if _dotted_name(node) in {"TYPE_CHECKING", "typing.TYPE_CHECKING"}:
+        return True
+    return None
+
+
 def _maybe_add(
     mod: Module,
     candidate: SymbolCandidate,

@@ -761,14 +761,66 @@ def test_literal_all_accepts_lazy_exports_with_bound_module_getattr(
 
 
 @pytest.mark.parametrize(
+    ("typing_import", "guard"),
+    [
+        ("from typing import TYPE_CHECKING", "if TYPE_CHECKING:\n    from .a import Foo\nelse:"),
+        ("from typing import TYPE_CHECKING", "if not TYPE_CHECKING:"),
+        ("import typing", "if typing.TYPE_CHECKING:\n    from .a import Foo\nelse:"),
+        ("import typing", "if not typing.TYPE_CHECKING:"),
+    ],
+    ids=["else", "negated", "qualified-else", "qualified-negated"],
+)
+def test_literal_all_accepts_runtime_type_checking_hooks(
+    tmp_path: Path, typing_import: str, guard: str
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(pkg / "a.py", "class Foo:\n    pass\n")
+    _write(
+        pkg / "__init__.py",
+        f"""\
+{typing_import}
+
+__all__ = ["Foo"]
+
+{guard}
+    def __getattr__(name):
+        if name == "Foo":
+            from .a import Foo
+            return Foo
+        raise AttributeError(name)
+""",
+    )
+
+    assert _export_issues(tmp_path) == set()
+
+
+@pytest.mark.parametrize(
     "other_bindings",
     [
         "",
         "def __dir__():\n    return __all__\n",
         "class _Container:\n    def __getattr__(self, name):\n        raise AttributeError(name)\n",
         "from collections.abc import Callable\n__getattr__: Callable[[str], object]\n",
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n    def __getattr__(name):\n        raise AttributeError(name)\n",
+        "import typing\nif not typing.TYPE_CHECKING:\n    pass\n"
+        "else:\n    def __getattr__(name):\n        raise AttributeError(name)\n",
+        "if False:\n    def __getattr__(name):\n        raise AttributeError(name)\n",
+        pytest.param(
+            "type __getattr__ = object\n",
+            marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 requires 3.12+"),
+        ),
     ],
-    ids=["no-hooks", "module-dir", "class-getattr", "annotation-only"],
+    ids=[
+        "no-hooks",
+        "module-dir",
+        "class-getattr",
+        "annotation-only",
+        "type-checking-only",
+        "type-checking-only-else",
+        "unrecognized-guard",
+        "type-alias",
+    ],
 )
 def test_literal_all_reports_unknown_without_module_getattr(
     tmp_path: Path, other_bindings: str
