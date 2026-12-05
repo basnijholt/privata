@@ -138,7 +138,7 @@ No module privacy issues found.
 - Public methods of plain classes, and whether any other production module refers to them by name.
 - Whether private modules such as `pkg._internal` are imported outside their containing package subtree.
 - Whether private top-level symbols are imported from another production module.
-- Whether literal `__all__` declarations exactly match public top-level bindings.
+- Whether literal `__all__` declarations accurately list public exports. A module-level `__getattr__` allows lazy exports; the `__getattr__` and `__dir__` hooks do not have to be listed.
 - Console entry points in `pyproject.toml`.
 - Uvicorn entry points in shell scripts and Dockerfiles.
 - Symbols exported through package `__init__.py` and `__all__`.

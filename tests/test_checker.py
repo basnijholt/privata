@@ -671,6 +671,103 @@ _PRIVATE = 1
     }
 
 
+@pytest.mark.parametrize("flags", [(), ("--require-all",)], ids=["default", "require-all"])
+def test_cli_accepts_pep562_lazy_version_export(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
+) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "__init__.py",
+        """\
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    __version__: str
+
+__all__ = ["__version__"]
+
+def __getattr__(name: str) -> str:
+    if name == "__version__":
+        return "0.0.0"
+    raise AttributeError(name)
+
+def __dir__() -> list[str]:
+    return __all__
+""",
+    )
+
+    assert cli_main([str(tmp_path), *flags]) == 0
+    assert capsys.readouterr().out == "No module privacy issues found.\n"
+
+
+def test_literal_all_does_not_require_pep562_hooks(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "module.py",
+        "__all__ = []\n"
+        "def __getattr__(name):\n    raise AttributeError(name)\n"
+        "def __dir__():\n    return []\n",
+    )
+
+    assert _export_issues(tmp_path) == set()
+
+
+def test_literal_all_reports_missing_public_binding_with_module_getattr(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "module.py",
+        "__all__ = []\n"
+        "def __getattr__(name):\n    raise AttributeError(name)\n"
+        "def helper():\n    pass\n",
+    )
+
+    assert _export_issues(tmp_path) == {("pkg.module", "helper", "missing")}
+
+
+def test_literal_all_reports_private_lazy_export(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src" / "pkg" / "module.py",
+        '__all__ = ["_secret"]\n'
+        'def __getattr__(name):\n    if name == "_secret":\n        return 1\n'
+        "    raise AttributeError(name)\n",
+    )
+
+    assert _export_issues(tmp_path) == {("pkg.module", "_secret", "private")}
+
+
+@pytest.mark.parametrize(
+    "hook_binding",
+    ["from ._lazy import __getattr__", "from . import _lazy\n__getattr__ = _lazy.__getattr__"],
+    ids=["import", "assignment"],
+)
+def test_literal_all_accepts_lazy_exports_with_bound_module_getattr(
+    tmp_path: Path, hook_binding: str
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(
+        pkg / "_lazy.py",
+        'def __getattr__(name):\n    if name == "LazyExport":\n        return 1\n'
+        "    raise AttributeError(name)\n",
+    )
+    _write(pkg / "__init__.py", f'{hook_binding}\n__all__ = ["LazyExport"]\n')
+
+    assert _export_issues(tmp_path) == set()
+
+
+@pytest.mark.parametrize(
+    "other_bindings",
+    [
+        "",
+        "def __dir__():\n    return __all__\n",
+        "class _Container:\n    def __getattr__(self, name):\n        raise AttributeError(name)\n",
+    ],
+    ids=["no-hooks", "module-dir", "class-getattr"],
+)
+def test_literal_all_reports_unknown_without_module_getattr(
+    tmp_path: Path, other_bindings: str
+) -> None:
+    _write(tmp_path / "src" / "pkg" / "module.py", f'__all__ = ["Unknown"]\n{other_bindings}')
+
+    assert _export_issues(tmp_path) == {("pkg.module", "Unknown", "unknown")}
+
+
 def test_literal_all_accepts_reexports_and_try_fallbacks(tmp_path: Path) -> None:
     """Common package export patterns should validate when ``__all__`` is complete."""
     _write(

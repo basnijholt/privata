@@ -8,7 +8,7 @@ from privata._all import all_declaration
 from privata._models import ExportIssue, Module
 from privata._modules import names_from_target
 
-_IGNORED_PUBLIC_BINDINGS = {"logger"}
+_IGNORED_PUBLIC_BINDINGS = {"__getattr__", "__dir__", "logger"}
 
 
 def collect_export_issues(
@@ -41,17 +41,21 @@ def collect_export_issues(
         all_bindings = _all_bindings(module.tree)
         public_bindings = _public_bindings(module.tree)
 
-        issues.extend(
-            ExportIssue(
-                module=module.name,
-                path=module.path,
-                name=name,
-                kind="unknown",
-                lineno=lineno,
+        # PEP 562 allows a module-level __getattr__ to supply otherwise unbound exports.
+        has_module_getattr = "__getattr__" in all_bindings
+        if not has_module_getattr:
+            issues.extend(
+                ExportIssue(
+                    module=module.name,
+                    path=module.path,
+                    name=name,
+                    kind="unknown",
+                    lineno=lineno,
+                )
+                for name in sorted(all_names - all_bindings)
             )
-            for name in sorted(all_names - all_bindings)
-        )
 
+        private_candidates = all_names if has_module_getattr else all_names & all_bindings
         issues.extend(
             ExportIssue(
                 module=module.name,
@@ -60,7 +64,7 @@ def collect_export_issues(
                 kind="private",
                 lineno=lineno,
             )
-            for name in sorted(name for name in all_names & all_bindings if _is_private(name))
+            for name in sorted(name for name in private_candidates if _is_private(name))
         )
 
         issues.extend(

@@ -169,8 +169,9 @@ Imports from tests do not count.
 ## Export Validation
 
 When a module declares a literal `__all__`, Privata validates that it is exact.
-Names listed in `__all__` must be bound by the module.
-Public top-level bindings must be listed in `__all__`.
+Names listed in `__all__` must be bound by the module unless it has a module-level `__getattr__` hook for lazy exports ([PEP 562](https://peps.python.org/pep-0562/)).
+The `__getattr__` and `__dir__` hooks do not have to be listed, but other public top-level definitions still do.
+Private exports are reported even if they could be resolved lazily.
 Use underscore-prefixed imports or helpers for implementation details that should not be exported.
 
 By default, Privata does not report missing or non-literal `__all__` declarations. To require `__all__` as a literal list or tuple of strings, run:
