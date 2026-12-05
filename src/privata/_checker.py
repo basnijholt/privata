@@ -5,7 +5,12 @@ from __future__ import annotations
 import textwrap
 from typing import TYPE_CHECKING, NamedTuple
 
-from privata._entrypoints import collect_external_entrypoints, load_tach_interface_exports
+from privata._config import load_config
+from privata._entrypoints import (
+    collect_external_entrypoints,
+    collect_tach_interface_issues,
+    load_tach_interface_exports,
+)
 from privata._exports import collect_export_issues
 from privata._imports import (
     collect_private_module_imports,
@@ -22,6 +27,7 @@ from privata._modules import (
     collect_modules_with_errors,
     collect_test_consumers,
 )
+from privata._reexports import collect_reexport_findings
 from privata._signatures import collect_signature_reachable
 from privata._source_roots import generated_version_files, is_test_source_root, source_roots
 
@@ -31,12 +37,15 @@ if TYPE_CHECKING:
 
     from privata._models import (
         ExportIssue,
+        IndirectSymbolImport,
         Method,
         Module,
         ModuleCollision,
         PrivateModuleImport,
         PrivateSymbolImport,
+        ReexportIssue,
         Symbol,
+        TachInterfaceIssue,
         UnparsableModule,
     )
 
@@ -56,6 +65,9 @@ class _PrivacyFindings(NamedTuple):
     private_symbol_imports: list[PrivateSymbolImport]
     export_issues: list[ExportIssue]
     module_collisions: list[ModuleCollision]
+    reexport_issues: list[ReexportIssue]
+    indirect_symbol_imports: list[IndirectSymbolImport]
+    tach_interface_issues: list[TachInterfaceIssue]
 
 
 def _test_helper_cross_imports(
@@ -113,6 +125,7 @@ def _collect_privacy_findings(
     *,
     include_methods: bool,
     require_all: bool = False,
+    no_reexports: bool = False,
 ) -> _PrivacyFindings:
     """Collect public-symbol and private-module boundary findings.
 
@@ -120,6 +133,7 @@ def _collect_privacy_findings(
     the most expensive part of a run, and every caller knows whether it wants
     the answer.
     """
+    config = load_config(project_root)
     roots = source_roots(project_root)
     modules, unparsable_modules = collect_modules_with_errors(roots, require_all=require_all)
     generated_files = generated_version_files(project_root)
@@ -158,6 +172,18 @@ def _collect_privacy_findings(
             test_references=_test_helper_method_references(test_roots, modules, test_consumers),
             require_all=require_all,
         )
+    reexports, indirect = (
+        collect_reexport_findings(
+            project_root,
+            modules,
+            unparsable_modules,
+            config,
+            generated_paths,
+            require_all=require_all,
+        )
+        if no_reexports
+        else ([], [])
+    )
     return _PrivacyFindings(
         unparsable_modules=unparsable_modules,
         candidates=candidates,
@@ -170,6 +196,11 @@ def _collect_privacy_findings(
             if issue.path not in generated_paths
         ],
         module_collisions=collect_module_collisions(roots),
+        reexport_issues=reexports,
+        indirect_symbol_imports=indirect,
+        tach_interface_issues=collect_tach_interface_issues(
+            project_root, modules, unparsable_modules
+        ),
     )
 
 
@@ -217,8 +248,31 @@ def find_module_collisions(project_root: Path) -> list[ModuleCollision]:
     return _collect_privacy_findings(project_root, include_methods=False).module_collisions
 
 
+def find_reexport_issues(project_root: Path, *, require_all: bool = False) -> list[ReexportIssue]:
+    """Find unallowlisted re-exports and stale allow-reexports entries."""
+    return _collect_privacy_findings(
+        project_root, include_methods=False, require_all=require_all, no_reexports=True
+    ).reexport_issues
+
+
+def find_indirect_symbol_imports(project_root: Path) -> list[IndirectSymbolImport]:
+    """Find production imports and reads that bypass a symbol's defining module."""
+    return _collect_privacy_findings(
+        project_root, include_methods=False, no_reexports=True
+    ).indirect_symbol_imports
+
+
+def find_tach_interface_issues(project_root: Path) -> list[TachInterfaceIssue]:
+    """Find stale literal module and symbol names in Tach interfaces."""
+    return _collect_privacy_findings(project_root, include_methods=False).tach_interface_issues
+
+
 def check_project(
-    project_root: Path, *, include_methods: bool = False, require_all: bool = False
+    project_root: Path,
+    *,
+    include_methods: bool = False,
+    require_all: bool = False,
+    no_reexports: bool = False,
 ) -> int:
     """Scan project and report module-local public symbols.
 
@@ -229,7 +283,10 @@ def check_project(
     """
     project_root = project_root.resolve()
     findings = _collect_privacy_findings(
-        project_root, include_methods=include_methods, require_all=require_all
+        project_root,
+        include_methods=include_methods,
+        require_all=require_all,
+        no_reexports=no_reexports,
     )
 
     sections: list[tuple[bool, Callable[[], None]]] = [
@@ -260,6 +317,18 @@ def check_project(
         (
             bool(findings.export_issues),
             lambda: _print_export_issues(findings.export_issues, project_root),
+        ),
+        (
+            bool(findings.reexport_issues),
+            lambda: _print_reexport_issues(findings.reexport_issues, project_root),
+        ),
+        (
+            bool(findings.indirect_symbol_imports),
+            lambda: _print_indirect_symbol_imports(findings.indirect_symbol_imports, project_root),
+        ),
+        (
+            bool(findings.tach_interface_issues),
+            lambda: _print_tach_interface_issues(findings.tach_interface_issues, project_root),
         ),
     ]
     printers = [printer for has_findings, printer in sections if has_findings]
@@ -399,3 +468,44 @@ def _print_export_issues(export_issues: list[ExportIssue], project_root: Path) -
                 f"  {rel}:{export_issue.lineno}: "
                 f"public name `{export_issue.name}` missing from __all__",
             )
+
+
+def _print_reexport_issues(issues: list[ReexportIssue], project_root: Path) -> None:
+    print(f"Found {_count(len(issues), 're-export issue')}:\n")
+    for issue in issues:
+        rel = issue.path.relative_to(project_root).as_posix()
+        symbol = f"`{issue.module}.{issue.name}`"
+        match issue.kind:
+            case "all_reexport":
+                message = f"__all__ re-exports {symbol}"
+            case "self_reexport":
+                message = f"explicitly re-exports {symbol} with 'as'"
+            case "stale_allowlist":
+                message = f"allow-reexports entry {symbol} is not re-exported"
+            case "stale_allowlist_module":
+                message = f"allow-reexports entry for `{issue.module}` allows no active re-exports"
+            case _:
+                message = f"allow-reexports entry references unknown module `{issue.module}`"
+        location = f"{rel}:{issue.lineno}" if issue.lineno else rel
+        print(f"  {location}: {message}")
+
+
+def _print_indirect_symbol_imports(issues: list[IndirectSymbolImport], project_root: Path) -> None:
+    print(f"Found {_count(len(issues), 'indirect symbol import')}:\n")
+    for issue in issues:
+        rel = issue.imported_by_path.relative_to(project_root).as_posix()
+        hint = f"; import from `{issue.defined_in}` instead" if issue.defined_in else ""
+        print(f"  {rel}:{issue.lineno}: accesses `{issue.module}.{issue.name}` indirectly{hint}")
+
+
+def _print_tach_interface_issues(issues: list[TachInterfaceIssue], project_root: Path) -> None:
+    count = _count(len(issues), "stale Tach interface entry", "stale Tach interface entries")
+    print(f"Found {count}:\n")
+    for issue in issues:
+        rel = issue.path.relative_to(project_root).as_posix()
+        missing = (
+            f"missing module `{issue.module}`"
+            if issue.kind == "missing_module"
+            else f"missing symbol `{issue.module}.{issue.name}`"
+        )
+        print(f"  {rel}: interface references {missing}")

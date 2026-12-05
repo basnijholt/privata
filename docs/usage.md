@@ -187,6 +187,42 @@ Missing declarations are allowed in `__main__.py` and in any module that is empt
 Generated version files configured in `pyproject.toml` for hatch-vcs, setuptools-scm, or versioningit are exempt from unused-symbol, method, and export checks. Private import rules still apply.
 Listing a local symbol in a regular module's `__all__` no longer exempts it from the unused-symbol check. With `--methods`, listing a local class likewise does not exempt its methods. Package `__init__.py` exports and explicit facade re-exports still count as public API.
 
+## Re-exports and Indirect Imports
+
+Use `privata . --no-reexports` to require production modules to use symbols from the modules that define them.
+The flag reports both sides of a facade:
+
+- A module explicitly publishes an imported name in a literal `__all__`, or at module scope writes `from package import Name as Name` or `import package as package`.
+- A production module imports a symbol indirectly (`from pkg.facade import Service`) or reads it from an imported module (`facade.Service`). When Privata can trace the definition, it suggests the defining module. Test files are not checked for indirect imports.
+
+A plain import is not a re-export by itself. Simple aliases of imports still count if exported through `__all__`.
+A real submodule is not an indirect symbol import; neither is a name a module defines itself, such as a lazy export in a literal `__all__` supplied by a module-level `__getattr__`.
+
+To preserve an intentional public facade, put the allowed names in `pyproject.toml`:
+
+```toml
+[tool.privata.allow-reexports]
+"pkg" = ["Service", "run"]
+"pkg.compat" = "*"
+```
+
+Keys are dotted module names; quote keys containing dots so TOML doesn't interpret them as nested tables. The values are lists of exact exported names or `"*"` to allow all explicit re-exports from a module.
+Privata reports unknown modules, stale names, and empty or unused wildcard exceptions when `--no-reexports` is enabled. Invalid config is a command error (exit status `2`).
+The allowlist is for making a public API available to external callers; production code within the project must still import directly from the defining module.
+To enable the check in pre-commit, add `args: [--no-reexports]` to the hook entry.
+
+## Tach Interface Validation
+
+When `tach.toml` is present, Privata checks literal module and symbol names in `[[interfaces]]` even without `--no-reexports`:
+
+```toml
+[[interfaces]]
+from = ["pkg.teams"]
+expose = ["resume.fn", "resume", ".*"]
+```
+
+Here `resume.fn` exposes `fn` in `pkg.teams.resume`, and `resume` exposes the submodule itself. Missing literal targets are reported. Pattern entries such as `".*"` or `"Foo.*"` are skipped, and modules that could not be parsed are reported separately.
+
 ## Suppressing Findings
 
 Add a `# privata: ignore` comment to any import line to suppress that specific finding:
@@ -204,6 +240,8 @@ class Service:
     def run(self) -> int:  # privata: ignore
         return 1
 ```
+
+For `--no-reexports`, the comment also suppresses explicit `as` re-exports and indirect symbol imports or attribute reads on that line. Use the allowlist for intentional `__all__` re-exports.
 
 The comment suppresses only the finding on that line. Other issues in the same file are still reported.
 

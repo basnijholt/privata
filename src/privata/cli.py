@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,15 +44,27 @@ def _build_parser() -> argparse.ArgumentParser:
             "imports. Generated VCS version files configured in pyproject.toml are exempt."
         ),
     )
+    parser.add_argument(
+        "--no-reexports",
+        action="store_true",
+        help="Check explicit re-exports and require production imports from defining modules.",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the Privata module privacy checker."""
     args = _build_parser().parse_args(argv)
-    return check_project(
-        args.project_root, include_methods=args.methods, require_all=args.require_all
-    )
+    try:
+        return check_project(
+            args.project_root,
+            include_methods=args.methods,
+            require_all=args.require_all,
+            no_reexports=args.no_reexports,
+        )
+    except ValueError as error:
+        print(f"privata: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
