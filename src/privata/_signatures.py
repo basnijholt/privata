@@ -72,7 +72,10 @@ def collect_signature_reachable(
                     not from_type
                     and isinstance(node, ast.Assign)
                     and _is_implicit_alias(node.value)
-                    and not _are_type_definitions(refs, definitions, syntax)
+                    and (
+                        not syntax.is_type_expression(node.value)
+                        or not _are_type_definitions(refs, definitions, syntax)
+                    )
                 ):
                     continue
                 pending.extend((ref, True) for ref in refs)
@@ -100,6 +103,8 @@ def _are_type_definitions(
             if isinstance(node, ast.Assign) and (
                 isinstance(node.value, ast.Name) or _is_implicit_alias(node.value)
             ):
+                if not syntax.is_type_expression(node.value):
+                    return False
                 pending.extend(syntax.names(node.value))
             elif not syntax.declares_type(node):
                 return False
@@ -241,6 +246,33 @@ class _TypeSyntax:
         ):
             return node.slice.elts[0]
         return None
+
+    def is_type_expression(self, expr: ast.expr, *, literal_values: bool = False) -> bool:
+        """Reject runtime-only syntax when inferring an unannotated type alias."""
+        children: tuple[ast.expr, ...]
+        match expr:
+            case ast.Attribute(value=value) | ast.Starred(value=value):
+                children = (value,)
+            case ast.BinOp(left=left, op=ast.BitOr(), right=right):
+                children = (left, right)
+            case ast.Subscript(value=value, slice=slice_expr):
+                return self.is_type_expression(value) and self.is_type_expression(
+                    self._annotated_type(expr) or slice_expr,
+                    literal_values=self._typing_kind(value) == "Literal",
+                )
+            case ast.Tuple(elts=items) | ast.List(elts=items):
+                return all(
+                    self.is_type_expression(item, literal_values=literal_values) for item in items
+                )
+            case ast.Constant(value=value):
+                return (
+                    literal_values or isinstance(value, str) or value is None or value is Ellipsis
+                )
+            case ast.UnaryOp(op=ast.UAdd() | ast.USub(), operand=ast.Constant(value=int())):
+                return literal_values
+            case _:
+                return isinstance(expr, ast.Name)
+        return all(self.is_type_expression(child) for child in children)
 
     def names(self, expr: ast.expr | None, *, string_depth: int = 2) -> Iterator[str]:
         """Walk type syntax only; do not treat arbitrary runtime expressions as types."""

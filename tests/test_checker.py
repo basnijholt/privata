@@ -4383,6 +4383,12 @@ def read() -> tuple[
         ("Public: te.Annotated[TA, make] = Item | Extra", {"make"}),
         ("Public = _Other = Item | Extra", {"make"}),
         ("Public = Callable[[Item], Extra]", {"make"}),
+        ('Public = tuple["Item", ...]', {"Extra", "make"}),
+        (
+            "Public = te.Annotated[tuple[Item, ...] | t.Literal[-1, 0, 'auto'] | None, "
+            "{'factory': make()}]",
+            {"Extra", "make"},
+        ),
         ('Public = t.TypeVar("Public", Item, Extra)', {"make"}),
         ('Public = TV("Public", bound=Item, default=Extra)', {"make"}),
         ('Public = te.ParamSpec("Public", default=[Item, Extra])', {"make"}),
@@ -4461,6 +4467,45 @@ def test_directly_imported_implicit_aliases_require_type_definitions(
     _write(src / "consumer.py", f"from api import {imported}\n")
 
     assert _symbols(tmp_path) == {("api", name) for name in unused}
+
+
+@pytest.mark.parametrize(
+    ("declaration", "unused"),
+    [
+        ('OPTIONS = Defaults.options | {"timeout": 5}', {"Defaults"}),
+        ("OPTIONS = Defaults.options | dict(timeout=5)", {"Defaults"}),
+        ('OPTIONS = Defaults.options["ports"][0]', {"Defaults"}),
+        ('OPTIONS = Defaults.options["ports"][1 - 1]', {"Defaults"}),
+        ('OPTIONS = Defaults.fields | {"retries"}', {"Defaults"}),
+        (
+            'combined = Defaults.options | {"timeout": 5}\nOPTIONS = list[combined]',
+            {"Defaults", "combined"},
+        ),
+    ],
+)
+def test_reexported_runtime_values_do_not_expose_classes_or_methods(
+    tmp_path: Path, declaration: str, unused: set[str]
+) -> None:
+    pkg = tmp_path / "src" / "pkg"
+    _write(
+        pkg / "defaults.py",
+        f"""\
+class Defaults:
+    options = {{"ports": [80, 443]}}
+    fields = {{"ports"}}
+
+    def as_mapping(self):
+        return self.options.copy()
+
+{declaration}
+""",
+    )
+    _write(pkg / "__init__.py", 'from .defaults import OPTIONS\n__all__ = ["OPTIONS"]\n')
+
+    assert _symbols(tmp_path, require_all=True) == {("pkg.defaults", name) for name in unused}
+    assert [method.name for method in find_method_candidates(tmp_path, require_all=True)] == [
+        "as_mapping"
+    ]
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="Starred subscripts require Python 3.11+")
@@ -4706,3 +4751,22 @@ __all__ = {exports}
 
     methods = find_method_candidates(tmp_path, require_all=True)
     assert [method.name for method in methods] == (["send"] if exports == "[]" else [])
+
+
+def test_method_collector_protects_types_exposed_by_local_factory_exports(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    _write(
+        src / "client.py",
+        """\
+__all__ = ["connect"]
+
+class Client:
+    def send(self) -> None: ...
+
+def connect() -> Client:
+    return Client()
+""",
+    )
+
+    assert collect_method_candidates(collect_modules([src])) == []
+    assert find_method_candidates(tmp_path) == []

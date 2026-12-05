@@ -150,24 +150,11 @@ def _collect_privacy_findings(
     candidates.sort(key=lambda s: (str(s.path), s.lineno))
     methods: list[Method] = []
     if include_methods:
-        local_exports = {
-            (mod.name, name)
-            for mod in modules.values()
-            if not require_all or mod.path.name == "__init__.py"
-            for name in mod.exports
-        }
-        raw_public_interface = (
-            external_entrypoints
-            | public_interface_exports
-            | collect_reexports(modules)
-            | local_exports
-        )
-        method_public_interface = raw_public_interface | collect_signature_reachable(
-            modules, used_symbols=raw_public_interface, include_module_exempt_roots=False
-        )
         methods = collect_method_candidates(
             modules,
-            public_interface=method_public_interface,
+            public_interface=(
+                external_entrypoints | public_interface_exports | collect_reexports(modules)
+            ),
             test_references=_test_helper_method_references(test_roots, modules, test_consumers),
             require_all=require_all,
         )
