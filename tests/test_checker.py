@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from privata import (
+    collect_private_symbol_imports,
     find_export_issues,
     find_method_candidates,
     find_module_collisions,
@@ -20,7 +21,6 @@ from privata import (
 from privata._exports import collect_export_issues
 from privata._imports import (
     collect_private_module_imports,
-    collect_private_symbol_imports,
     find_cross_imports,
 )
 from privata._methods import (
@@ -443,6 +443,36 @@ producer._PrivateService
     )
 
     assert _private_symbol_imports(tmp_path) == set()
+
+
+def test_private_symbol_scan_skips_files_without_matching_attributes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "src"
+    _write(root / "mod.py", "_value = 1\npublic = 2\n")
+    _write(
+        root / "consumer.py",
+        "import mod\nmod.public\nmod._unknown\ngetattr(mod, '_value')\nfrom mod import _value\n",
+    )
+
+    def unexpected_scan(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("module_attribute_reads ran without a matching attribute name")
+
+    monkeypatch.setattr("privata._imports.module_attribute_reads", unexpected_scan)
+    findings = collect_private_symbol_imports(collect_modules([root]))
+    assert [(f.module, f.name, f.imported_by, f.lineno) for f in findings] == [
+        ("mod", "_value", "consumer", 5),
+    ]
+
+
+@pytest.mark.parametrize("access", ["mod._value", "mod._value = 1", "del mod._value"])
+def test_single_private_module_attribute_triggers_scan(tmp_path: Path, access: str) -> None:
+    _write(tmp_path / "src/pkg/mod.py", "_value = 0\n")
+    _write(tmp_path / "src/consumer.py", f"import pkg.mod as mod\n{access}\n")
+
+    assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
+        ("pkg.mod", "_value", 2),
+    ]
 
 
 @pytest.mark.parametrize(

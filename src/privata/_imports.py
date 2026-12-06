@@ -179,6 +179,7 @@ def collect_private_symbol_imports(modules: dict[str, Module]) -> list[PrivateSy
         for module_name, module in modules.items()
         if module.private_symbols
     }
+    all_private_names = {name for symbols in private_symbols.values() for name in symbols}
     prefixes = module_prefixes(modules)
     known = modules.keys() | prefixes
     shadowed = shadowed_submodules(modules, known, prefixes)
@@ -204,12 +205,18 @@ def collect_private_symbol_imports(modules: dict[str, Module]) -> list[PrivateSy
         if consumer.tree is None:
             continue
 
-        for source, name, lineno in _find_private_symbol_imports_in_module(
+        direct_imports, has_matching_attribute = _scan_private_symbol_imports_in_module(
             consumer,
             consumer.tree,
             private_symbols,
-        ):
+            all_private_names,
+        )
+        for source, name, lineno in direct_imports:
             record(source, name, consumer, lineno)
+
+        # The lexical pass resolves only Attribute nodes, even for stores and deletes.
+        if not has_matching_attribute:
+            continue
 
         for attribute, source in module_attribute_reads(
             consumer.tree,
@@ -231,15 +238,23 @@ def collect_private_symbol_imports(modules: dict[str, Module]) -> list[PrivateSy
     )
 
 
-def _find_private_symbol_imports_in_module(
+def _scan_private_symbol_imports_in_module(
     consumer: Module,
     tree: ast.Module,
     private_symbols: Mapping[str, Mapping[str, Symbol]],
-) -> set[tuple[str, str, int]]:
+    all_private_names: set[str],
+) -> tuple[set[tuple[str, str, int]], bool]:
     findings: set[tuple[str, str, int]] = set()
+    has_matching_attribute = False
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom):
+            if (
+                not has_matching_attribute
+                and isinstance(node, ast.Attribute)
+                and node.attr in all_private_names
+            ):
+                has_matching_attribute = True
             continue
 
         source = resolve_import_source(
@@ -259,7 +274,7 @@ def _find_private_symbol_imports_in_module(
             ):
                 findings.add((source, name, alias.lineno))
 
-    return findings
+    return findings, has_matching_attribute
 
 
 def _find_private_imports_in_module(
