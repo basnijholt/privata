@@ -5,11 +5,12 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING, NamedTuple
 
-from privata._imports import resolve_import_source
-from privata._modules import defined_names, dotted_name, type_checking_guard
+from privata._modules import defined_names, dotted_name, resolve_import_source, type_checking_guard
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+
+    from privata._models import Module
 
 _NESTED_SCOPES = (
     ast.FunctionDef,
@@ -159,6 +160,26 @@ def module_bindings(
     runtime_defined -= aliases
     defined = runtime_defined | (all_defined - bound_imports)
     return _ModuleBindings(defined, bound_imports, sources, runtime_defined)
+
+
+def shadowed_submodules(
+    modules: dict[str, Module], known: set[str], prefixes: set[str]
+) -> frozenset[str]:
+    """Find child module names shadowed by runtime bindings in their parent."""
+    parents = {
+        name: module_bindings(tree, name, modules[name].package_parts, known)
+        for name in prefixes & modules.keys()
+        if (tree := modules[name].tree) is not None
+    }
+    shadowed: set[str] = set()
+    for path in known:
+        parent, _, name = path.rpartition(".")
+        if (bindings := parents.get(parent)) and (
+            name in bindings.runtime_defined
+            or (name in bindings.imported and bindings.sources.get(name) != (parent, name))
+        ):
+            shadowed.add(path)
+    return frozenset(shadowed)
 
 
 def _overwritten_names(statement: ast.stmt, package: tuple[str, ...]) -> Iterator[str]:

@@ -1,4 +1,4 @@
-"""Lexical attribute reads on imported modules."""
+"""Lexical attribute accesses on imported modules."""
 
 from __future__ import annotations
 
@@ -34,6 +34,8 @@ def _scope_parts(node: ast.AST) -> tuple[Iterable[ast.AST], Iterable[ast.AST], s
             return (first.iter,), (first.target, *first.ifs, *rest, *result), set()
         case ast.AnnAssign(target=ast.Name(), value=None, annotation=annotation):
             return (annotation,), (), set()
+        case ast.AnnAssign(target=ast.Attribute(value=value), value=None, annotation=annotation):
+            return (value, annotation), (), set()
         case _:
             return ast.iter_child_nodes(node), (), set()
 
@@ -115,8 +117,9 @@ def module_attribute_reads(
     known: set[str],
     *,
     shadowed_submodules: frozenset[str] = frozenset(),
+    include_writes: bool = False,
 ) -> Iterator[tuple[ast.Attribute, str]]:
-    """Resolve only unambiguous module imports, without mutating parent or sibling scopes."""
+    """Resolve module attribute reads, optionally including stores and deletes."""
 
     def scan(
         body: Iterable[ast.AST],
@@ -145,7 +148,9 @@ def module_attribute_reads(
             return _visible(base, bindings, arms, params)
 
         for node, arms, child, child_params in nodes:
-            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            if isinstance(node, ast.Attribute) and (
+                include_writes or isinstance(node.ctx, ast.Load)
+            ):
                 root, dot, suffix = (dotted_name(node.value) or "").partition(".")
                 if (alias := visible(arms).get(root)) and (target := alias + dot + suffix) in known:
                     yield node, target

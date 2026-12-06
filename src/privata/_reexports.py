@@ -6,11 +6,17 @@ import ast
 from typing import TYPE_CHECKING, NamedTuple
 
 from privata._all import all_declaration
-from privata._bindings import import_bindings, module_bindings, module_prefixes, module_scope
+from privata._bindings import (
+    import_bindings,
+    module_bindings,
+    module_prefixes,
+    module_scope,
+    shadowed_submodules,
+)
 from privata._exports import has_module_getattr
-from privata._imports import resolve_import_source
 from privata._models import IndirectSymbolImport, ReexportIssue
 from privata._module_reads import module_attribute_reads
+from privata._modules import resolve_import_source
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -82,28 +88,6 @@ def _interface(
     )
 
 
-def _shadowed_submodules(
-    modules: dict[str, Module],
-    trees: dict[str, ast.Module],
-    known: set[str],
-    prefixes: set[str],
-) -> frozenset[str]:
-    """Find child module names shadowed by runtime bindings in their parent."""
-    parents = {
-        name: module_bindings(trees[name], name, modules[name].package_parts, known)
-        for name in prefixes & trees.keys()
-    }
-    shadowed: set[str] = set()
-    for path in known:
-        parent, _, name = path.rpartition(".")
-        if (bindings := parents.get(parent)) and (
-            name in bindings.runtime_defined
-            or (name in bindings.imported and bindings.sources.get(name) != (parent, name))
-        ):
-            shadowed.add(path)
-    return frozenset(shadowed)
-
-
 def collect_reexport_findings(  # noqa: PLR0913
     project_root: Path,
     modules: dict[str, Module],
@@ -117,9 +101,9 @@ def collect_reexport_findings(  # noqa: PLR0913
     prefixes = module_prefixes(modules)
     known = modules.keys() | prefixes
     trees = {name: module.tree for name, module in modules.items() if module.tree is not None}
-    shadowed_submodules = _shadowed_submodules(modules, trees, known, prefixes)
+    shadowed = shadowed_submodules(modules, known, prefixes)
     interfaces = {
-        name: _interface(modules[name], tree, known, shadowed_submodules, strict=require_all)
+        name: _interface(modules[name], tree, known, shadowed, strict=require_all)
         for name, tree in trees.items()
     }
     config_path = project_root / "pyproject.toml"
@@ -153,9 +137,7 @@ def collect_reexport_findings(  # noqa: PLR0913
             if symbol not in allowed
         )
     issues.sort(key=lambda item: (str(item.path), item.lineno, item.module, item.kind, item.name))
-    return issues, _collect_indirect_symbol_imports(
-        modules, trees, interfaces, known, shadowed_submodules
-    )
+    return issues, _collect_indirect_symbol_imports(modules, trees, interfaces, known, shadowed)
 
 
 def _symbol_reads(

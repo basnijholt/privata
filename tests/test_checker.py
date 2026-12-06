@@ -432,14 +432,186 @@ def test_private_symbol_self_import_is_ignored(tmp_path: Path) -> None:
         tmp_path / "src" / "pkg" / "producer.py",
         """
 from .producer import _PrivateService
+from . import producer
 
 class _PrivateService:
     pass
+
+producer._PrivateService
 """.strip()
         + "\n",
     )
 
     assert _private_symbol_imports(tmp_path) == set()
+
+
+@pytest.mark.parametrize(
+    ("import_line", "receiver"),
+    [
+        ("import pkg.mod", "pkg.mod"),
+        ("import pkg.mod as m", "m"),
+        ("from pkg import mod", "mod"),
+        ("from pkg import mod as m", "m"),
+        ("from . import mod", "mod"),
+        ("from . import ns", "ns.mod"),
+    ],
+)
+def test_module_qualified_private_symbol_reads(
+    tmp_path: Path, import_line: str, receiver: str
+) -> None:
+    producer = tmp_path / ("src/pkg/ns/mod.py" if receiver == "ns.mod" else "src/pkg/mod.py")
+    consumer = tmp_path / "src/pkg/consumer.py"
+    _write(producer, "_value = 1\n__all__ = []\n__file__ = 'mod.py'\n")
+    _write(
+        consumer,
+        f"{import_line}\n{receiver}._value; {receiver}._value\n"
+        f"{receiver}.__name__; {receiver}.__all__; {receiver}.__file__; {receiver}._unknown\n",
+    )
+
+    findings = find_private_symbol_imports(tmp_path)
+    assert [(f.module, f.name, f.lineno, f.path, f.imported_by_path) for f in findings] == [
+        ("pkg.ns.mod" if receiver == "ns.mod" else "pkg.mod", "_value", 2, producer, consumer),
+    ]
+
+
+def test_cli_reports_private_module_attribute_writes_and_deletes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path / "src/pkg/mod.py", "_value = 0\n")
+    _write(
+        tmp_path / "src/pkg/consumer.py",
+        """\
+from . import mod  # privata: ignore
+mod._value = 1
+mod._value += 1
+del mod._value
+mod._value  # privata: ignore
+mod._value = 2  # privata: ignore
+del mod._value  # privata: ignore
+""",
+    )
+    _write(tmp_path / "tests/test_mod.py", "from pkg import mod\nmod._value\n")
+
+    assert cli_main([str(tmp_path)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "Found 3 private symbol imports from production modules:",
+        "",
+        "  src/pkg/consumer.py:2: imports private symbol `pkg.mod._value`",
+        "  src/pkg/consumer.py:3: imports private symbol `pkg.mod._value`",
+        "  src/pkg/consumer.py:4: imports private symbol `pkg.mod._value`",
+    ]
+
+
+def test_private_symbol_annotation_target_is_only_reported_with_a_value(tmp_path: Path) -> None:
+    _write(tmp_path / "src/pkg/mod.py", "_value = 0\nclass _Type: pass\n")
+    _write(
+        tmp_path / "src/pkg/consumer.py",
+        "from . import mod\nmod._value: mod._Type\nmod._value: mod._Type = 1\nmod._value: int\n",
+    )
+
+    assert [(f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
+        ("_Type", 2),
+        ("_Type", 3),
+        ("_value", 3),
+    ]
+
+
+def test_module_qualified_private_symbol_accesses_use_lexical_scopes(tmp_path: Path) -> None:
+    _write(tmp_path / "src/pkg/mod.py", "_value = 0\n")
+    _write(
+        tmp_path / "src/pkg/consumer.py",
+        """\
+from . import mod
+
+def _param(mod):
+    mod._value = 1
+
+def _rebound():
+    mod = object()
+    del mod._value
+    def _uses_global():
+        global mod
+        mod._value = 2
+
+def _closure():
+    from . import mod as nested
+    def _uses_nonlocal():
+        nonlocal nested
+        del nested._value
+
+if condition:
+    from . import mod as branch
+    branch._value
+else:
+    branch = object()
+    branch._value
+branch._value
+""",
+    )
+
+    assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
+        ("pkg.mod", "_value", 11),
+        ("pkg.mod", "_value", 17),
+        ("pkg.mod", "_value", 21),
+    ]
+
+
+@pytest.mark.parametrize("shadowed", [False, True])
+def test_private_symbols_distinguish_submodule_from_package_attribute(
+    tmp_path: Path, *, shadowed: bool
+) -> None:
+    _write(
+        tmp_path / "src/pkg/__init__.py",
+        "class _Shadow:\n    _value = 0\n_sub = _Shadow()\n" if shadowed else "",
+    )
+    _write(tmp_path / "src/pkg/_sub.py", "_value = 0\n")
+    _write(
+        tmp_path / "src/consumer.py",
+        """\
+from pkg import _sub as child
+child._value
+import pkg
+pkg._sub
+""",
+    )
+
+    expected = [("pkg", "_sub", 1), ("pkg", "_sub", 4)] if shadowed else [("pkg._sub", "_value", 2)]
+    assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == expected
+
+
+def test_private_symbol_access_skips_shadowed_module_paths(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src/pkg/__init__.py",
+        "from .settings import Settings\nsettings = Settings()\n",
+    )
+    _write(
+        tmp_path / "src/pkg/settings/__init__.py",
+        """\
+from types import SimpleNamespace
+
+_value = 1
+
+class Settings:
+    _value = 2
+    child = SimpleNamespace(_value=3)
+""",
+    )
+    _write(tmp_path / "src/pkg/settings/child.py", "_value = 4\n")
+    _write(
+        tmp_path / "src/consumer.py",
+        """\
+import pkg
+pkg.settings._value
+import pkg.settings as direct
+direct._value
+pkg.settings.child._value
+from pkg.settings import _value
+""",
+    )
+
+    assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
+        ("pkg.settings", "_value", 6),
+    ]
 
 
 def test_private_module_imported_only_by_tests_is_ignored(tmp_path: Path) -> None:

@@ -16,7 +16,7 @@ It scans your production Python modules and reports interface drift such as:
 - public top-level functions, classes, variables, and type aliases that are only used inside their own module
 - public methods such as `Service.helper` that no other production module ever refers to (opt in with `--methods`)
 - imports of private modules such as `pkg._internal` from outside their owning package subtree
-- imports of private top-level symbols such as `pkg.service._Helper` from another production module
+- imports and module-qualified accesses of another production module's private top-level symbols, such as `pkg.service._Helper`
 - literal `__all__` declarations that are stale, incomplete, or exporting names that do not exist
 - stale literal Tach interface targets
 - explicit re-exports and indirect symbol imports (opt in with `--no-reexports`)
@@ -153,7 +153,7 @@ No module privacy issues found.
 - Whether those symbols are imported by another production module or exposed, directly or transitively, in a public type signature in their own module.
 - Public methods of plain classes, and whether any other production module refers to them by name.
 - Whether private modules such as `pkg._internal` are imported outside their containing package subtree.
-- Whether private top-level symbols are imported from another production module.
+- Whether private top-level symbols are imported from another production module or accessed through it (e.g. `import mod; mod._helper()`). Reads, writes, and deletes all count.
 - Whether literal `__all__` declarations accurately list public exports. A module-level `__getattr__` allows lazy exports; the `__getattr__` and `__dir__` hooks do not have to be listed.
 - Console entry points in `pyproject.toml`.
 - Uvicorn entry points in shell scripts and Dockerfiles.

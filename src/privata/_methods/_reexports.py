@@ -6,8 +6,7 @@ import ast
 from typing import TYPE_CHECKING
 
 from privata._all import all_declaration
-from privata._imports import resolve_import_source
-from privata._modules import defined_names, type_checking_guard
+from privata._modules import defined_names, resolve_import_source, type_checking_guard
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping

@@ -30,7 +30,7 @@ Continue with [Getting Started](getting-started.md), or see the [usage guide](us
 - Finds public methods of plain classes that no other production module refers to, when you pass `--methods`.
 - Ignores test imports when deciding whether a symbol is public.
 - Detects private modules imported from outside their owning package subtree.
-- Detects private top-level symbols imported by another production module.
+- Detects imports and module-qualified accesses of another production module's private top-level symbols.
 - Validates literal `__all__` declarations for stale and missing exports.
 - Honors package `__init__.py` re-exports and literal `__all__` declarations.
 - Honors `pyproject.toml` console entry points, Uvicorn shell entry points, and Tach interfaces.
