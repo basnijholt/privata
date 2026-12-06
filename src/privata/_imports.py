@@ -218,6 +218,8 @@ def collect_private_symbol_imports(modules: dict[str, Module]) -> list[PrivateSy
             shadowed_submodules=shadowed,
             include_writes=True,
         ):
+            if shadowed & ({source} | module_prefixes((source,))):
+                continue
             if attribute.attr in private_symbols.get(source, {}) and (
                 attribute.lineno not in consumer.ignored_lines
             ):

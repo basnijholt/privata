@@ -572,17 +572,45 @@ from pkg import _sub as child
 child._value
 import pkg
 pkg._sub
-import pkg._sub as direct
-direct._value
 """,
     )
 
-    package_accesses = (
-        [("pkg", "_sub", 1), ("pkg", "_sub", 4)] if shadowed else [("pkg._sub", "_value", 2)]
+    expected = [("pkg", "_sub", 1), ("pkg", "_sub", 4)] if shadowed else [("pkg._sub", "_value", 2)]
+    assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == expected
+
+
+def test_private_symbol_access_skips_shadowed_module_paths(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "src/pkg/__init__.py",
+        "from .settings import Settings\nsettings = Settings()\n",
     )
+    _write(
+        tmp_path / "src/pkg/settings/__init__.py",
+        """\
+from types import SimpleNamespace
+
+_value = 1
+
+class Settings:
+    _value = 2
+    child = SimpleNamespace(_value=3)
+""",
+    )
+    _write(tmp_path / "src/pkg/settings/child.py", "_value = 4\n")
+    _write(
+        tmp_path / "src/consumer.py",
+        """\
+import pkg
+pkg.settings._value
+import pkg.settings as direct
+direct._value
+pkg.settings.child._value
+from pkg.settings import _value
+""",
+    )
+
     assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
-        *package_accesses,
-        ("pkg._sub", "_value", 6),
+        ("pkg.settings", "_value", 6),
     ]
 
 
