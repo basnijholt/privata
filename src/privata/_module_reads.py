@@ -1,4 +1,4 @@
-"""Lexical attribute reads on imported modules."""
+"""Lexical attribute accesses on imported modules."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from collections import defaultdict
 from functools import cache
 from typing import TYPE_CHECKING
 
-from privata._bindings import bound_name, import_bindings, project_module_target
+from privata._bindings import bound_name, import_bindings, module_prefixes, project_module_target
 from privata._modules import dotted_name
 
 if TYPE_CHECKING:
@@ -69,6 +69,20 @@ def _walrus_names(body: Iterable[ast.AST]) -> Iterator[str]:
         stack.extend(ast.iter_child_nodes(node))
 
 
+def _import_facts(
+    node: ast.Import | ast.ImportFrom,
+    package: tuple[str, ...],
+    known: set[str],
+    shadowed_submodules: frozenset[str],
+) -> Iterator[tuple[str, str | None]]:
+    for alias, local, path in import_bindings(node, package):
+        yield local, project_module_target(node, path, known, shadowed_submodules)
+        if isinstance(node, ast.Import) and shadowed_submodules:
+            # Track explicit loads of shadowed children as dotted keys, not local names.
+            for loaded in (module_prefixes((alias.name,)) | {alias.name}) & shadowed_submodules:
+                yield loaded, loaded
+
+
 def _bindings(
     nodes: list[_ScopeNode],
     package: tuple[str, ...],
@@ -80,8 +94,7 @@ def _bindings(
     bindings: _Bindings = defaultdict(list)
     for node, arms, child, _ in nodes:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for _, local, path in import_bindings(node, package):
-                target = project_module_target(node, path, known, shadowed_submodules)
+            for local, target in _import_facts(node, package, known, shadowed_submodules):
                 bindings[local].append((arms, target))
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
             bindings[node.id].append((arms, None))
@@ -109,14 +122,33 @@ def _visible(base: _Aliases, bindings: _Bindings, arms: _Arms, params: set[str])
     return {name: path for name, path in (base | overrides).items() if path and name not in params}
 
 
+def _module_receiver(
+    node: ast.Attribute, aliases: _Aliases, known: set[str], shadowed_submodules: frozenset[str]
+) -> str | None:
+    root, dot, suffix = (dotted_name(node.value) or "").partition(".")
+    if (alias := aliases.get(root)) is None or (target := alias + dot + suffix) not in known:
+        return None
+    # A loaded child is a module, not the shadowing symbol. Conversely, do not
+    # follow a receiver through a shadowed child unless that child was imported.
+    if f"{target}.{node.attr}" in aliases:
+        return None
+    if dot and shadowed_submodules:
+        for part in module_prefixes((suffix,)) | {suffix}:
+            path = f"{alias}.{part}"
+            if path in shadowed_submodules and path not in aliases:
+                return None
+    return target
+
+
 def module_attribute_reads(
     tree: ast.Module,
     package: tuple[str, ...],
     known: set[str],
     *,
     shadowed_submodules: frozenset[str] = frozenset(),
+    include_writes: bool = False,
 ) -> Iterator[tuple[ast.Attribute, str]]:
-    """Resolve only unambiguous module imports, without mutating parent or sibling scopes."""
+    """Resolve module attribute reads, optionally including stores and deletes."""
 
     def scan(
         body: Iterable[ast.AST],
@@ -145,10 +177,12 @@ def module_attribute_reads(
             return _visible(base, bindings, arms, params)
 
         for node, arms, child, child_params in nodes:
-            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-                root, dot, suffix = (dotted_name(node.value) or "").partition(".")
-                if (alias := visible(arms).get(root)) and (target := alias + dot + suffix) in known:
-                    yield node, target
+            if (
+                isinstance(node, ast.Attribute)
+                and (include_writes or isinstance(node.ctx, ast.Load))
+                and (target := _module_receiver(node, visible(arms), known, shadowed_submodules))
+            ):
+                yield node, target
             if child:
                 closure = enclosing if isinstance(owner, ast.ClassDef) else visible(arms)
                 root_aliases = visible(arms) if isinstance(owner, ast.Module) else module_aliases

@@ -237,7 +237,7 @@ def find_private_module_imports(project_root: Path) -> list[PrivateModuleImport]
 
 
 def find_private_symbol_imports(project_root: Path) -> list[PrivateSymbolImport]:
-    """Find private top-level symbols imported from another production module."""
+    """Find imports and qualified accesses of another production module's private symbols."""
     return _collect_privacy_findings(project_root, include_methods=False).private_symbol_imports
 
 

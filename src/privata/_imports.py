@@ -5,7 +5,10 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING
 
+from privata._bindings import module_prefixes, shadowed_submodules
 from privata._models import Module, PrivateModuleImport, PrivateSymbolImport
+from privata._module_reads import module_attribute_reads
+from privata._modules import dotted_name, resolve_import_source
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -27,18 +30,6 @@ def _resolve_alias_prefix(base: str, import_aliases: dict[str, str]) -> str | No
     return None
 
 
-def _dotted_name(node: ast.expr) -> str | None:
-    """Resolve a chained attribute expression to a dotted string, or None."""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        parent = _dotted_name(node.value)
-        if parent is None:
-            return None
-        return f"{parent}.{node.attr}"
-    return None
-
-
 def _is_private_module_name(module_name: str) -> bool:
     """Return whether any segment of a dotted module path is private."""
     return any(part.startswith("_") for part in module_name.split("."))
@@ -53,24 +44,6 @@ def _private_module_owner_package(module_name: str) -> str:
 def _module_is_within_package(module_name: str, package_name: str) -> bool:
     """Return whether a module is inside a package subtree."""
     return module_name == package_name or module_name.startswith(f"{package_name}.")
-
-
-def resolve_import_source(
-    importer_package: tuple[str, ...],
-    level: int,
-    module_attr: str | None,
-) -> str | None:
-    """Resolve a relative import to an absolute dotted module name."""
-    if level == 0:
-        return module_attr
-
-    up = level - 1
-    if up > len(importer_package):
-        return None
-    base = list(importer_package[: len(importer_package) - up])
-    if module_attr:
-        base.extend(module_attr.split("."))
-    return ".".join(base) if base else None
 
 
 def find_cross_imports(  # noqa: C901, PLR0912
@@ -135,7 +108,7 @@ def find_cross_imports(  # noqa: C901, PLR0912
             if not isinstance(node, ast.Attribute):
                 continue
             attr = node.attr
-            base = _dotted_name(node.value)
+            base = dotted_name(node.value)
             if base is None:
                 continue
             if (
@@ -200,12 +173,15 @@ def collect_private_module_imports(modules: dict[str, Module]) -> list[PrivateMo
 
 
 def collect_private_symbol_imports(modules: dict[str, Module]) -> list[PrivateSymbolImport]:
-    """Return private top-level symbols imported from another production module."""
+    """Return imports and qualified accesses of another production module's private symbols."""
     private_symbols = {
         module_name: {symbol.name: symbol for symbol in module.private_symbols}
         for module_name, module in modules.items()
         if module.private_symbols
     }
+    prefixes = module_prefixes(modules)
+    known = modules.keys() | prefixes
+    shadowed = shadowed_submodules(modules, known, prefixes)
     findings: dict[tuple[str, str, str, int], PrivateSymbolImport] = {}
 
     def record(source: str, name: str, consumer: Module, lineno: int) -> None:
@@ -234,6 +210,18 @@ def collect_private_symbol_imports(modules: dict[str, Module]) -> list[PrivateSy
             private_symbols,
         ):
             record(source, name, consumer, lineno)
+
+        for attribute, source in module_attribute_reads(
+            consumer.tree,
+            consumer.package_parts,
+            known,
+            shadowed_submodules=shadowed,
+            include_writes=True,
+        ):
+            if attribute.attr in private_symbols.get(source, {}) and (
+                attribute.lineno not in consumer.ignored_lines
+            ):
+                record(source, attribute.attr, consumer, attribute.lineno)
 
     return sorted(
         findings.values(),

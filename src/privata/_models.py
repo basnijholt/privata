@@ -85,7 +85,7 @@ class PrivateModuleImport:
 
 @dataclass
 class PrivateSymbolImport:
-    """A private top-level symbol imported from another production module."""
+    """An import or qualified access of another production module's private symbol."""
 
     module: str
     name: str

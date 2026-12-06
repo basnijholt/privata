@@ -239,6 +239,24 @@ def is_dotted_identifier(raw: object) -> bool:
     return isinstance(raw, str) and all(part.isidentifier() for part in raw.split("."))
 
 
+def resolve_import_source(
+    importer_package: tuple[str, ...],
+    level: int,
+    module_attr: str | None,
+) -> str | None:
+    """Resolve a relative import to an absolute dotted module name."""
+    if level == 0:
+        return module_attr
+
+    up = level - 1
+    if up > len(importer_package):
+        return None
+    base = list(importer_package[: len(importer_package) - up])
+    if module_attr:
+        base.extend(module_attr.split("."))
+    return ".".join(base) if base else None
+
+
 def dotted_name(node: ast.expr) -> str | None:
     """Return a dotted identifier, or None for other expressions."""
     if isinstance(node, ast.Name):

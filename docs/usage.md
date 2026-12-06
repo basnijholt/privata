@@ -151,8 +151,9 @@ class _RuntimeService:
     pass
 ```
 
-Imports of those names from another production module are reported.
-Tests are ignored, so tests can still import internals without making them public.
+The private symbol import check reports direct imports and module-qualified reads, writes, and deletes by another production module.
+For example, both `from pkg.impl import _RuntimeService` and `from pkg import impl; impl._RuntimeService()` are reported.
+Tests are ignored, so tests can still use internals without making them public.
 
 ## What Counts As Public Use
 
@@ -228,12 +229,14 @@ This check inspects `.py` sources; it cannot see compiled extensions that have n
 
 ## Suppressing Findings
 
-Add a `# privata: ignore` comment to any import line to suppress that specific finding:
+Add a `# privata: ignore` comment on an import or module-qualified private symbol access to suppress that specific finding:
 
 ```python
 from pkg._internal import helper  # privata: ignore
 import pkg._internal  # privata: ignore
 from pkg.impl import _Service  # privata: ignore
+from pkg import impl
+impl._Service()  # privata: ignore
 ```
 
 The same comment works on a `def` line to keep a public method out of the report:

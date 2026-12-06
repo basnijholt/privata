@@ -5,8 +5,8 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING
 
-from privata._imports import resolve_import_source
 from privata._methods._ast import referenced_names
+from privata._modules import resolve_import_source
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
