@@ -32,7 +32,7 @@ def _scope_parts(node: ast.AST) -> tuple[Iterable[ast.AST], Iterable[ast.AST], s
             first, *rest = node.generators
             result = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
             return (first.iter,), (first.target, *first.ifs, *rest, *result), set()
-        case ast.AnnAssign(target=ast.Name(), value=None, annotation=annotation):
+        case ast.AnnAssign(value=None, annotation=annotation):
             return (annotation,), (), set()
         case _:
             return ast.iter_child_nodes(node), (), set()
@@ -69,20 +69,6 @@ def _walrus_names(body: Iterable[ast.AST]) -> Iterator[str]:
         stack.extend(ast.iter_child_nodes(node))
 
 
-def _import_facts(
-    node: ast.Import | ast.ImportFrom,
-    package: tuple[str, ...],
-    known: set[str],
-    shadowed_submodules: frozenset[str],
-) -> Iterator[tuple[str, str | None]]:
-    for alias, local, path in import_bindings(node, package):
-        yield local, project_module_target(node, path, known, shadowed_submodules)
-        if isinstance(node, ast.Import) and shadowed_submodules:
-            # Track explicit loads of shadowed children as dotted keys, not local names.
-            for loaded in (module_prefixes((alias.name,)) | {alias.name}) & shadowed_submodules:
-                yield loaded, loaded
-
-
 def _bindings(
     nodes: list[_ScopeNode],
     package: tuple[str, ...],
@@ -94,7 +80,8 @@ def _bindings(
     bindings: _Bindings = defaultdict(list)
     for node, arms, child, _ in nodes:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for local, target in _import_facts(node, package, known, shadowed_submodules):
+            for _, local, path in import_bindings(node, package):
+                target = project_module_target(node, path, known, shadowed_submodules)
                 bindings[local].append((arms, target))
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
             bindings[node.id].append((arms, None))
@@ -128,14 +115,10 @@ def _module_receiver(
     root, dot, suffix = (dotted_name(node.value) or "").partition(".")
     if (alias := aliases.get(root)) is None or (target := alias + dot + suffix) not in known:
         return None
-    # A loaded child is a module, not the shadowing symbol. Conversely, do not
-    # follow a receiver through a shadowed child unless that child was imported.
-    if f"{target}.{node.attr}" in aliases:
-        return None
+    # A dotted import does not guarantee that the package attribute is the submodule.
     if dot and shadowed_submodules:
         for part in module_prefixes((suffix,)) | {suffix}:
-            path = f"{alias}.{part}"
-            if path in shadowed_submodules and path not in aliases:
+            if f"{alias}.{part}" in shadowed_submodules:
                 return None
     return target
 

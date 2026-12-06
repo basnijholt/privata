@@ -250,6 +250,7 @@ class Service:
 For `--no-reexports`, the comment also suppresses explicit `as` re-exports and indirect symbol imports or attribute reads on that line. Use the allowlist for intentional `__all__` re-exports.
 
 The comment suppresses only the finding on that line. Other issues in the same file are still reported.
+For a multi-line attribute expression, put the comment on the reported line: the line where the expression starts.
 
 In multi-line imports, each imported name is reported on its own line, so put the comment on the line of the name you want to suppress.
 A comment on the `from ...` header line only suppresses findings about the imported module itself, not the names inside the parentheses:

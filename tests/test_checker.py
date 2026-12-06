@@ -502,6 +502,20 @@ del mod._value  # privata: ignore
     ]
 
 
+def test_private_symbol_annotation_target_is_only_reported_with_a_value(tmp_path: Path) -> None:
+    _write(tmp_path / "src/pkg/mod.py", "_value = 0\nclass _Type: pass\n")
+    _write(
+        tmp_path / "src/pkg/consumer.py",
+        "from . import mod\nmod._value: mod._Type\nmod._value: mod._Type = 1\n",
+    )
+
+    assert [(f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
+        ("_Type", 2),
+        ("_Type", 3),
+        ("_value", 3),
+    ]
+
+
 def test_module_qualified_private_symbol_accesses_use_lexical_scopes(tmp_path: Path) -> None:
     _write(tmp_path / "src/pkg/mod.py", "_value = 0\n")
     _write(
@@ -546,7 +560,10 @@ branch._value
 def test_private_symbols_distinguish_submodule_from_package_attribute(
     tmp_path: Path, *, shadowed: bool
 ) -> None:
-    _write(tmp_path / "src/pkg/__init__.py", "_sub = object()\n" if shadowed else "")
+    _write(
+        tmp_path / "src/pkg/__init__.py",
+        "class _Shadow:\n    _value = 0\n_sub = _Shadow()\n" if shadowed else "",
+    )
     _write(tmp_path / "src/pkg/_sub.py", "_value = 0\n")
     _write(
         tmp_path / "src/consumer.py",
@@ -555,12 +572,10 @@ from pkg import _sub as child
 child._value
 import pkg
 pkg._sub._value
+import pkg._sub
 def _load_alias():
     import pkg._sub as direct
     direct._value
-def _load_explicitly():
-    import pkg._sub
-    pkg._sub._value
 """,
     )
 
@@ -571,8 +586,7 @@ def _load_explicitly():
     )
     assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
         *package_accesses,
-        ("pkg._sub", "_value", 7),
-        ("pkg._sub", "_value", 10),
+        ("pkg._sub", "_value", 8),
     ]
 
 
