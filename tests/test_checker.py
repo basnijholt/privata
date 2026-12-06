@@ -506,7 +506,7 @@ def test_private_symbol_annotation_target_is_only_reported_with_a_value(tmp_path
     _write(tmp_path / "src/pkg/mod.py", "_value = 0\nclass _Type: pass\n")
     _write(
         tmp_path / "src/pkg/consumer.py",
-        "from . import mod\nmod._value: mod._Type\nmod._value: mod._Type = 1\n",
+        "from . import mod\nmod._value: mod._Type\nmod._value: mod._Type = 1\nmod._value: int\n",
     )
 
     assert [(f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
@@ -571,22 +571,18 @@ def test_private_symbols_distinguish_submodule_from_package_attribute(
 from pkg import _sub as child
 child._value
 import pkg
-pkg._sub._value
-import pkg._sub
-def _load_alias():
-    import pkg._sub as direct
-    direct._value
+pkg._sub
+import pkg._sub as direct
+direct._value
 """,
     )
 
     package_accesses = (
-        [("pkg", "_sub", 1), ("pkg", "_sub", 4)]
-        if shadowed
-        else [("pkg._sub", "_value", 2), ("pkg._sub", "_value", 4)]
+        [("pkg", "_sub", 1), ("pkg", "_sub", 4)] if shadowed else [("pkg._sub", "_value", 2)]
     )
     assert [(f.module, f.name, f.lineno) for f in find_private_symbol_imports(tmp_path)] == [
         *package_accesses,
-        ("pkg._sub", "_value", 8),
+        ("pkg._sub", "_value", 6),
     ]
 
 

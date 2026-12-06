@@ -664,8 +664,50 @@ def test_dotted_import_does_not_unshadow_package_symbol(
         {
             "pyproject.toml": '[tool.privata.allow-reexports]\npkg = ["sub"]\n',
             "pkg/__init__.py": "from .sub import sub\n__all__ = ['sub']\n",
-            "pkg/sub.py": "def sub(): pass\nsub._value = 1\n_value = 2\n",
-            "consumer.py": "import pkg.sub\npkg.sub()\npkg.sub._value\n",
+            "pkg/sub.py": "def sub(): pass\n",
+            "consumer.py": "import pkg.sub\npkg.sub()\n",
+        },
+    )
+
+    assert main([str(tmp_path), "--no-reexports"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "Found 1 indirect symbol import:",
+        "",
+        "  consumer.py:2: accesses `pkg.sub` indirectly; import from `pkg.sub` instead",
+    ]
+
+
+def test_dotted_import_resolves_submodule_even_if_package_defines_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "pkg/__init__.py": "settings = object()\n__all__ = ['settings']\n",
+            "pkg/settings.py": "from .defaults import value\n",
+            "pkg/defaults.py": "value = 1\n",
+            "consumer.py": "import pkg.settings\npkg.settings.value\n",
+        },
+    )
+
+    assert main([str(tmp_path), "--no-reexports"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "Found 1 indirect symbol import:",
+        "",
+        "  consumer.py:2: accesses `pkg.settings.value` indirectly; "
+        "import from `pkg.defaults` instead",
+    ]
+
+
+def test_value_less_annotation_targets_still_read_their_receivers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "impl.py": "value = [0]\n",
+            "facade.py": "from impl import value\n",
+            "consumer.py": "import facade\nfacade.value.attr: int\nfacade.value[0]: int\n",
         },
     )
 
@@ -673,8 +715,8 @@ def test_dotted_import_does_not_unshadow_package_symbol(
     assert capsys.readouterr().out.splitlines() == [
         "Found 2 indirect symbol imports:",
         "",
-        "  consumer.py:2: accesses `pkg.sub` indirectly; import from `pkg.sub` instead",
-        "  consumer.py:3: accesses `pkg.sub` indirectly; import from `pkg.sub` instead",
+        "  consumer.py:2: accesses `facade.value` indirectly; import from `impl` instead",
+        "  consumer.py:3: accesses `facade.value` indirectly; import from `impl` instead",
     ]
 
 

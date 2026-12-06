@@ -7,7 +7,7 @@ from collections import defaultdict
 from functools import cache
 from typing import TYPE_CHECKING
 
-from privata._bindings import bound_name, import_bindings, module_prefixes, project_module_target
+from privata._bindings import bound_name, import_bindings, project_module_target
 from privata._modules import dotted_name
 
 if TYPE_CHECKING:
@@ -32,8 +32,10 @@ def _scope_parts(node: ast.AST) -> tuple[Iterable[ast.AST], Iterable[ast.AST], s
             first, *rest = node.generators
             result = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
             return (first.iter,), (first.target, *first.ifs, *rest, *result), set()
-        case ast.AnnAssign(value=None, annotation=annotation):
+        case ast.AnnAssign(target=ast.Name(), value=None, annotation=annotation):
             return (annotation,), (), set()
+        case ast.AnnAssign(target=ast.Attribute(value=value), value=None, annotation=annotation):
+            return (value, annotation), (), set()
         case _:
             return ast.iter_child_nodes(node), (), set()
 
@@ -109,20 +111,6 @@ def _visible(base: _Aliases, bindings: _Bindings, arms: _Arms, params: set[str])
     return {name: path for name, path in (base | overrides).items() if path and name not in params}
 
 
-def _module_receiver(
-    node: ast.Attribute, aliases: _Aliases, known: set[str], shadowed_submodules: frozenset[str]
-) -> str | None:
-    root, dot, suffix = (dotted_name(node.value) or "").partition(".")
-    if (alias := aliases.get(root)) is None or (target := alias + dot + suffix) not in known:
-        return None
-    # A dotted import does not guarantee that the package attribute is the submodule.
-    if dot and shadowed_submodules:
-        for part in module_prefixes((suffix,)) | {suffix}:
-            if f"{alias}.{part}" in shadowed_submodules:
-                return None
-    return target
-
-
 def module_attribute_reads(
     tree: ast.Module,
     package: tuple[str, ...],
@@ -160,12 +148,12 @@ def module_attribute_reads(
             return _visible(base, bindings, arms, params)
 
         for node, arms, child, child_params in nodes:
-            if (
-                isinstance(node, ast.Attribute)
-                and (include_writes or isinstance(node.ctx, ast.Load))
-                and (target := _module_receiver(node, visible(arms), known, shadowed_submodules))
+            if isinstance(node, ast.Attribute) and (
+                include_writes or isinstance(node.ctx, ast.Load)
             ):
-                yield node, target
+                root, dot, suffix = (dotted_name(node.value) or "").partition(".")
+                if (alias := visible(arms).get(root)) and (target := alias + dot + suffix) in known:
+                    yield node, target
             if child:
                 closure = enclosing if isinstance(owner, ast.ClassDef) else visible(arms)
                 root_aliases = visible(arms) if isinstance(owner, ast.Module) else module_aliases
