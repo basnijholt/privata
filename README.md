@@ -94,7 +94,7 @@ Use Privata as a pre-commit hook in another repository:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.11.0
+    rev: v0.11.1
     hooks:
       - id: privata
 ```
@@ -106,7 +106,7 @@ For a less strict setup that only runs when requested:
 ```yaml
 repos:
   - repo: https://github.com/basnijholt/privata
-    rev: v0.11.0
+    rev: v0.11.1
     hooks:
       - id: privata-manual
 ```
